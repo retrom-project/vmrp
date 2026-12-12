@@ -6,7 +6,10 @@
 #include <fcntl.h>
 #include <malloc.h>
 #include <sys/stat.h>
+#ifndef RETROM_WEB_HOST
 #include <zlib.h>
+#endif
+#include <unistd.h>
 
 // mrc_open需要返回0表示失败
 static struct rb_root filef_map = RB_ROOT;
@@ -236,5 +239,25 @@ char *readFile(const char *filename) {
         my_close(fh);
         return p;
     }
+    free(p);
     return NULL;
+}
+
+void fileLib_shutdown(void) {
+    struct rb_node *node;
+    while ((node = rb_first(&filef_map)) != NULL) {
+        uIntMap *obj = rb_entry(node, uIntMap, node);
+        rb_erase(node, &filef_map);
+        close((int)(intptr_t)obj->data);
+        free(obj);
+    }
+    filef_count = 0;
+
+    while ((node = rb_first(&dirf_map)) != NULL) {
+        uIntMap *obj = rb_entry(node, uIntMap, node);
+        rb_erase(node, &dirf_map);
+        closedir((DIR *)obj->data);
+        free(obj);
+    }
+    dirf_count = 0;
 }

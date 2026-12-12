@@ -36,4 +36,5 @@ int32_t my_closedir(int32_t f);
 
 void writeFile(const char *filename, void *data, uint32 length);
 char *readFile(const char *filename);
+void fileLib_shutdown(void);
 #endif

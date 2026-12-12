@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "forkRepository": "https://github.com/retrom-project/vmrp",
+  "defaultBranch": "retrom/gffe01e9fc203",
+  "upstreamMirrorBranch": "master",
+  "upstreams": [
+    {
+      "role": "vmrp",
+      "repository": "https://github.com/vmrp/vmrp",
+      "refType": "COMMIT",
+      "ref": "ffe01e9fc203a830ad55b6b9636500e0fdc971b4",
+      "commit": "ffe01e9fc203a830ad55b6b9636500e0fdc971b4"
+    },
+    {
+      "role": "unicorn-js",
+      "repository": "https://github.com/AlexAltea/unicorn.js",
+      "refType": "COMMIT",
+      "ref": "1220477c7fb0f8fe4b500f4bd211de52f6dfe638",
+      "commit": "1220477c7fb0f8fe4b500f4bd211de52f6dfe638"
+    },
+    {
+      "role": "unicorn",
+      "repository": "https://github.com/unicorn-engine/unicorn",
+      "refType": "COMMIT",
+      "ref": "8028ec436f2d9376525352dd38ed9ed6b9f6be10",
+      "commit": "8028ec436f2d9376525352dd38ed9ed6b9f6be10"
+    }
+  ],
+  "releaseTagPattern": "^retrom-core-gffe01e9fc203-r[1-9][0-9]*(-rc\\.[1-9][0-9]*)?$",
+  "adapterAbi": "vmrp-host-v1",
+  "releaseAssets": [
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "cfunction.ext",
+    "gb12.uc2",
+    "gb16.uc2",
+    "rpg-runtime-release.json",
+    "vmrp.mjs",
+    "vmrp.wasm"
+  ]
+}
