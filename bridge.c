@@ -1195,7 +1195,6 @@ static void hook_code(uc_engine *uc, uint64_t address, uint32_t size, void *user
             uc_reg_read(uc, UC_ARM_REG_CPSR, &_cpsr);
             if (_lr & 1u) {
                 _cpsr |= (1u << 5);
-                _lr &= ~1u;
             } else {
                 _cpsr &= ~(1u << 5);
             }

@@ -50,6 +50,7 @@ emcc -O3 -Wall -Werror=implicit-function-declaration \
   -ffile-prefix-map="$BUILD_DIR=/build" \
   -I"$UNICORN_DIR/include" \
   "$SOURCE_DIR/platform/retrom/retrom_host.c" \
+  "$SOURCE_DIR/platform/retrom/retrom_accel.c" \
   "$SOURCE_DIR/fileLib.c" \
   "$SOURCE_DIR/vmrp.c" \
   "$SOURCE_DIR/utils.c" \

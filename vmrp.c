@@ -10,6 +10,9 @@
 #include "./header/memory.h"
 #include "./header/utils.h"
 #include "./header/debug.h"
+#ifdef RETROM_WEB_HOST
+#include "./platform/retrom/retrom_accel.h"
+#endif
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -166,6 +169,9 @@ int32_t loadCode() {
         return MR_FAILED;
     }
     uc_mem_write(uc, CODE_ADDRESS, buf, len);
+#ifdef RETROM_WEB_HOST
+    retrom_accel_attach(uc, (const uint8_t *)buf, (size_t)len);
+#endif
     free(buf);
     return MR_SUCCESS;
 }
