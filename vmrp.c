@@ -87,6 +87,9 @@ uc_engine *initVmrp() {
         printf("Failed on uc_open() with error returned: %u (%s)\n", err, uc_strerror(err));
         return NULL;
     }
+#ifdef RETROM_WEB_HOST
+    uc_ctl_set_cpu_model(uc, UC_CPU_ARM_926);
+#endif
 
     mrpMem = malloc(TOTAL_MEMORY);
     // unicorn存在BUG，UC_HOOK_MEM_INVALID只能拦截第一次UC_MEM_FETCH_PROT，所以干脆设置成可执行，统一在UC_HOOK_CODE事件中处理

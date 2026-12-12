@@ -24,9 +24,12 @@ def main():
     assert fork["releaseAssets"] == [
         "LICENSE",
         "THIRD_PARTY_NOTICES.md",
+        "brwcore.mrp",
         "cfunction.ext",
+        "flaengine.mrp",
         "gb12.uc2",
         "gb16.uc2",
+        "netpay.mrp",
         "rpg-runtime-release.json",
         "vmrp.mjs",
         "vmrp.wasm",
@@ -37,6 +40,9 @@ def main():
         "wasm/dist/fs/cfunction.ext",
         "wasm/dist/fs/mythroad/system/gb12.uc2",
         "wasm/dist/fs/mythroad/system/gb16.uc2",
+        "wasm/dist/fs/mythroad/plugins/netpay.mrp",
+        "wasm/dist/fs/mythroad/plugins/flaengine.mrp",
+        "wasm/dist/fs/mythroad/plugins/ose/brwcore.mrp",
     ]:
         assert (ROOT / rel).is_file(), f"missing required file: {rel}"
     subprocess.run(["git", "merge-base", "--is-ancestor", VMRP_BASE, "HEAD"], cwd=ROOT, check=True)

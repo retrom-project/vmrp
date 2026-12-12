@@ -81,6 +81,11 @@ static void br_mr_malloc(BridgeMap *o, uc_engine *uc) {
     void *p = my_mallocExt(len);
     if (p) {
         uint32_t ret = toMrpMemAddr(p);
+#ifdef RETROM_WEB_HOST
+        if (len > 0) {
+            uc_ctl_remove_cache(uc, (uint64_t)ret, (uint64_t)ret + (uint64_t)len);
+        }
+#endif
         LOG("ext call %s(0x%X[%u]) ret=0x%X[%u]\n", o->name, len, len, ret, ret);
         SET_RET_V(ret);
         return;
@@ -95,6 +100,14 @@ static void br_mr_free(BridgeMap *o, uc_engine *uc) {
     uc_reg_read(uc, UC_ARM_REG_R1, &len);
 
     LOG("ext call %s(0x%X[%u], 0x%X[%u])\n", o->name, p, p, len, len);
+#ifdef RETROM_WEB_HOST
+    if (p < START_ADDRESS || p >= END_ADDRESS) {
+        return;
+    }
+    if (len > 0) {
+        uc_ctl_remove_cache(uc, (uint64_t)p, (uint64_t)p + (uint64_t)len);
+    }
+#endif
     my_freeExt(getMrpMemPtr(p));
 }
 
@@ -105,6 +118,11 @@ static void br_memcpy(BridgeMap *o, uc_engine *uc) {
     uc_reg_read(uc, UC_ARM_REG_R1, &src);
     uc_reg_read(uc, UC_ARM_REG_R2, &n);
     memcpy(getMrpMemPtr(dst), getMrpMemPtr(src), n);
+#ifdef RETROM_WEB_HOST
+    if (n > 0) {
+        uc_ctl_remove_cache(uc, (uint64_t)dst, (uint64_t)dst + (uint64_t)n);
+    }
+#endif
     SET_RET_V(dst);
 }
 
@@ -115,6 +133,11 @@ static void br_memset(BridgeMap *o, uc_engine *uc) {
     uc_reg_read(uc, UC_ARM_REG_R1, &value);
     uc_reg_read(uc, UC_ARM_REG_R2, &n);
     memset(getMrpMemPtr(dst), value, n);
+#ifdef RETROM_WEB_HOST
+    if (n > 0) {
+        uc_ctl_remove_cache(uc, (uint64_t)dst, (uint64_t)dst + (uint64_t)n);
+    }
+#endif
     SET_RET_V(dst);
 }
 
@@ -193,14 +216,20 @@ static void br_mr_write(BridgeMap *o, uc_engine *uc) {
 
 static void br_mr_read(BridgeMap *o, uc_engine *uc) {
     // typedef int32 (*T_mr_read)(int32 f,void *p,uint32 l);
-    uint32_t f, p, l, ret;
+    uint32_t f, p, l;
+    int32_t ret;
     uc_reg_read(uc, UC_ARM_REG_R0, &f);
     uc_reg_read(uc, UC_ARM_REG_R1, &p);
     uc_reg_read(uc, UC_ARM_REG_R2, &l);
     char *buf = getMrpMemPtr(p);
     ret = my_read(f, buf, l);
+#ifdef RETROM_WEB_HOST
+    if (ret > 0) {
+        uc_ctl_remove_cache(uc, (uint64_t)p, (uint64_t)p + (uint64_t)ret);
+    }
+#endif
     LOG("ext call %s(%d, 0x%X, %u): %d\n", o->name, f, p, l, ret);
-    SET_RET_V(ret);
+    SET_RET_V((uint32_t)ret);
 }
 
 static void br_mr_seek(BridgeMap *o, uc_engine *uc) {
@@ -281,6 +310,13 @@ static void br_log(BridgeMap *o, uc_engine *uc) {
     uc_reg_read(uc, UC_ARM_REG_R0, &msg);
 
     char *str = (char *)getMrpMemPtr(msg);
+#ifdef RETROM_WEB_HOST
+    uint32_t syncAddr = 0;
+    int32_t syncLen = 0;
+    if (sscanf(str, "[WARN]mr_cacheSync(0x%x, %d)", &syncAddr, &syncLen) == 2 && syncLen > 0) {
+        uc_ctl_remove_cache(uc, (uint64_t)syncAddr, (uint64_t)syncAddr + (uint64_t)syncLen);
+    }
+#endif
     // LOG("ext call %s('%s')\n", o->name, str);
     puts(str);
     // dumpREG(uc);
@@ -1167,8 +1203,19 @@ static void hook_code(uc_engine *uc, uint64_t address, uint32_t size, void *user
             }
             obj->fn(obj, uc);
 
-            uint32_t _lr;
+            uint32_t _lr = 0;
             uc_reg_read(uc, UC_ARM_REG_LR, &_lr);
+#ifdef RETROM_WEB_HOST
+            uint32_t _cpsr = 0;
+            uc_reg_read(uc, UC_ARM_REG_CPSR, &_cpsr);
+            if (_lr & 1u) {
+                _cpsr |= (1u << 5);
+                _lr &= ~1u;
+            } else {
+                _cpsr &= ~(1u << 5);
+            }
+            uc_reg_write(uc, UC_ARM_REG_CPSR, &_cpsr);
+#endif
             uc_reg_write(uc, UC_ARM_REG_PC, &_lr);
             return;
         }

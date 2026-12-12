@@ -6,7 +6,7 @@ This WebAssembly core distribution bundles components from the following project
 - Upstream: https://github.com/vmrp/vmrp
 - Commit: `ffe01e9fc203a830ad55b6b9636500e0fdc971b4`
 - License: GNU General Public License v3.0 (see `LICENSE`)
-- Included runtime assets from upstream `wasm/dist/fs/`: `cfunction.ext`, `mythroad/system/gb12.uc2`, `mythroad/system/gb16.uc2`.
+- Included runtime assets from upstream `wasm/dist/fs/`: `cfunction.ext`, `mythroad/system/gb12.uc2`, `mythroad/system/gb16.uc2`, `mythroad/plugins/netpay.mrp`, `mythroad/plugins/flaengine.mrp`, `mythroad/plugins/ose/brwcore.mrp`.
 
 ## 2. unicorn.js (Emscripten / TCI patches for Unicorn)
 - Upstream: https://github.com/AlexAltea/unicorn.js

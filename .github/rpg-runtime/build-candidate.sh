@@ -20,6 +20,9 @@ cp \
   "$root/wasm/dist/fs/cfunction.ext" \
   "$root/wasm/dist/fs/mythroad/system/gb12.uc2" \
   "$root/wasm/dist/fs/mythroad/system/gb16.uc2" \
+  "$root/wasm/dist/fs/mythroad/plugins/netpay.mrp" \
+  "$root/wasm/dist/fs/mythroad/plugins/flaengine.mrp" \
+  "$root/wasm/dist/fs/mythroad/plugins/ose/brwcore.mrp" \
   "$root/.retrom-build/web/vmrp.mjs" \
   "$root/.retrom-build/web/vmrp.wasm" \
   "$output/"

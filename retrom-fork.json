@@ -31,9 +31,12 @@
   "releaseAssets": [
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
+    "brwcore.mrp",
     "cfunction.ext",
+    "flaengine.mrp",
     "gb12.uc2",
     "gb16.uc2",
+    "netpay.mrp",
     "rpg-runtime-release.json",
     "vmrp.mjs",
     "vmrp.wasm"
