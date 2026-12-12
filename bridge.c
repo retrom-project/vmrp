@@ -81,11 +81,6 @@ static void br_mr_malloc(BridgeMap *o, uc_engine *uc) {
     void *p = my_mallocExt(len);
     if (p) {
         uint32_t ret = toMrpMemAddr(p);
-#ifdef RETROM_WEB_HOST
-        if (len > 0) {
-            uc_ctl_remove_cache(uc, (uint64_t)ret, (uint64_t)ret + (uint64_t)len);
-        }
-#endif
         LOG("ext call %s(0x%X[%u]) ret=0x%X[%u]\n", o->name, len, len, ret, ret);
         SET_RET_V(ret);
         return;
@@ -104,7 +99,7 @@ static void br_mr_free(BridgeMap *o, uc_engine *uc) {
     if (p < START_ADDRESS || p >= END_ADDRESS) {
         return;
     }
-    if (len > 0) {
+    if (len >= 1024) {
         uc_ctl_remove_cache(uc, (uint64_t)p, (uint64_t)p + (uint64_t)len);
     }
 #endif
@@ -118,11 +113,6 @@ static void br_memcpy(BridgeMap *o, uc_engine *uc) {
     uc_reg_read(uc, UC_ARM_REG_R1, &src);
     uc_reg_read(uc, UC_ARM_REG_R2, &n);
     memcpy(getMrpMemPtr(dst), getMrpMemPtr(src), n);
-#ifdef RETROM_WEB_HOST
-    if (n > 0) {
-        uc_ctl_remove_cache(uc, (uint64_t)dst, (uint64_t)dst + (uint64_t)n);
-    }
-#endif
     SET_RET_V(dst);
 }
 
@@ -133,11 +123,6 @@ static void br_memset(BridgeMap *o, uc_engine *uc) {
     uc_reg_read(uc, UC_ARM_REG_R1, &value);
     uc_reg_read(uc, UC_ARM_REG_R2, &n);
     memset(getMrpMemPtr(dst), value, n);
-#ifdef RETROM_WEB_HOST
-    if (n > 0) {
-        uc_ctl_remove_cache(uc, (uint64_t)dst, (uint64_t)dst + (uint64_t)n);
-    }
-#endif
     SET_RET_V(dst);
 }
 
@@ -224,7 +209,7 @@ static void br_mr_read(BridgeMap *o, uc_engine *uc) {
     char *buf = getMrpMemPtr(p);
     ret = my_read(f, buf, l);
 #ifdef RETROM_WEB_HOST
-    if (ret > 0) {
+    if (ret >= 1024) {
         uc_ctl_remove_cache(uc, (uint64_t)p, (uint64_t)p + (uint64_t)ret);
     }
 #endif

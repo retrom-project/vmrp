@@ -44,7 +44,7 @@ fi
 EXPORTED_FUNCTIONS='["_malloc","_free","_retrom_init","_retrom_shutdown","_retrom_event","_retrom_timer_fire","_retrom_width","_retrom_height","_retrom_pixels","_retrom_frame_seq","_retrom_set_edit_text","_retrom_get_exit_requested","_retrom_get_fatal_error"]'
 EXPORTED_RUNTIME_METHODS='["FS","stringToUTF8","lengthBytesUTF8","UTF8ToString"]'
 
-emcc -Os -Wall -Werror=implicit-function-declaration \
+emcc -O3 -Wall -Werror=implicit-function-declaration \
   -DVMRP -DRETROM_WEB_HOST \
   -ffile-prefix-map="$SOURCE_DIR=/src" \
   -ffile-prefix-map="$BUILD_DIR=/build" \
@@ -60,7 +60,7 @@ emcc -Os -Wall -Werror=implicit-function-declaration \
   -s MODULARIZE=1 \
   -s EXPORT_ES6=1 \
   -s EXPORT_NAME=createVmrpModule \
-  -s ENVIRONMENT=web \
+  -s ENVIRONMENT=web,worker \
   -s WASM=1 \
   -s ALLOW_MEMORY_GROWTH=1 \
   -s ALLOW_TABLE_GROWTH=1 \
