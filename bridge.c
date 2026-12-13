@@ -95,6 +95,14 @@ static void br_mr_free(BridgeMap *o, uc_engine *uc) {
     uc_reg_read(uc, UC_ARM_REG_R1, &len);
 
     LOG("ext call %s(0x%X[%u], 0x%X[%u])\n", o->name, p, p, len, len);
+#ifdef RETROM_WEB_HOST
+    if (p < START_ADDRESS || p >= END_ADDRESS) {
+        return;
+    }
+    if (len >= 1024) {
+        uc_ctl_remove_cache(uc, (uint64_t)p, (uint64_t)p + (uint64_t)len);
+    }
+#endif
     my_freeExt(getMrpMemPtr(p));
 }
 
@@ -104,7 +112,8 @@ static void br_memcpy(BridgeMap *o, uc_engine *uc) {
     uc_reg_read(uc, UC_ARM_REG_R0, &dst);
     uc_reg_read(uc, UC_ARM_REG_R1, &src);
     uc_reg_read(uc, UC_ARM_REG_R2, &n);
-    SET_RET_V((uint32_t)memcpy(getMrpMemPtr(dst), getMrpMemPtr(src), n));
+    memcpy(getMrpMemPtr(dst), getMrpMemPtr(src), n);
+    SET_RET_V(dst);
 }
 
 static void br_memset(BridgeMap *o, uc_engine *uc) {
@@ -113,7 +122,8 @@ static void br_memset(BridgeMap *o, uc_engine *uc) {
     uc_reg_read(uc, UC_ARM_REG_R0, &dst);
     uc_reg_read(uc, UC_ARM_REG_R1, &value);
     uc_reg_read(uc, UC_ARM_REG_R2, &n);
-    SET_RET_V((uint32_t)memset(getMrpMemPtr(dst), value, n));
+    memset(getMrpMemPtr(dst), value, n);
+    SET_RET_V(dst);
 }
 
 // 获取参数的工具方法，第一个参数n=0
@@ -191,14 +201,20 @@ static void br_mr_write(BridgeMap *o, uc_engine *uc) {
 
 static void br_mr_read(BridgeMap *o, uc_engine *uc) {
     // typedef int32 (*T_mr_read)(int32 f,void *p,uint32 l);
-    uint32_t f, p, l, ret;
+    uint32_t f, p, l;
+    int32_t ret;
     uc_reg_read(uc, UC_ARM_REG_R0, &f);
     uc_reg_read(uc, UC_ARM_REG_R1, &p);
     uc_reg_read(uc, UC_ARM_REG_R2, &l);
     char *buf = getMrpMemPtr(p);
     ret = my_read(f, buf, l);
+#ifdef RETROM_WEB_HOST
+    if (ret >= 1024) {
+        uc_ctl_remove_cache(uc, (uint64_t)p, (uint64_t)p + (uint64_t)ret);
+    }
+#endif
     LOG("ext call %s(%d, 0x%X, %u): %d\n", o->name, f, p, l, ret);
-    SET_RET_V(ret);
+    SET_RET_V((uint32_t)ret);
 }
 
 static void br_mr_seek(BridgeMap *o, uc_engine *uc) {
@@ -279,10 +295,25 @@ static void br_log(BridgeMap *o, uc_engine *uc) {
     uc_reg_read(uc, UC_ARM_REG_R0, &msg);
 
     char *str = (char *)getMrpMemPtr(msg);
+#ifdef RETROM_WEB_HOST
+    uint32_t syncAddr = 0;
+    int32_t syncLen = 0;
+    if (sscanf(str, "[WARN]mr_cacheSync(0x%x, %d)", &syncAddr, &syncLen) == 2 && syncLen > 0) {
+        uc_ctl_remove_cache(uc, (uint64_t)syncAddr, (uint64_t)syncAddr + (uint64_t)syncLen);
+    }
+#endif
     // LOG("ext call %s('%s')\n", o->name, str);
     puts(str);
     // dumpREG(uc);
 }
+
+static uint32_t g_mrp_heap_kb = 4096;
+
+#ifdef RETROM_WEB_HOST
+void bridge_set_heap_kb(uint32_t heap_kb) {
+    g_mrp_heap_kb = (heap_kb >= 512u && heap_kb <= 4096u) ? heap_kb : 4096u;
+}
+#endif
 
 static void br_mem_get(BridgeMap *o, uc_engine *uc) {
     // int32 (*mem_get)(char **mem_base, uint32 *mem_len);
@@ -292,7 +323,7 @@ static void br_mem_get(BridgeMap *o, uc_engine *uc) {
 
     LOG("ext call %s()\n", o->name);
 
-    uint32_t len = 1024 * 1024 * 4;
+    uint32_t len = g_mrp_heap_kb * 1024u;
     uint32_t buffer = toMrpMemAddr(my_mallocExt(len));
 
     printf("br_mem_get base=0x%X len=%d(%d kb) =================\n", buffer, len, len / 1024);
@@ -338,8 +369,13 @@ static void br_test(BridgeMap *o, uc_engine *uc) {
 static void br_exit(BridgeMap *o, uc_engine *uc) {
     // void (*exit)(void);
     LOG("ext call %s()\n", o->name);
+#ifdef RETROM_WEB_HOST
+    retrom_on_exit_requested();
+    uc_emu_stop(uc);
+#else
     puts("mythroad exit.\n");
     exit(0);
+#endif
 }
 
 static void br_srand(BridgeMap *o, uc_engine *uc) {
@@ -361,7 +397,9 @@ static void br_sleep(BridgeMap *o, uc_engine *uc) {
     uint32_t ms;
     uc_reg_read(uc, UC_ARM_REG_R0, &ms);
     LOG("ext call %s(%d)\n", o->name, ms);
+#ifndef RETROM_WEB_HOST
     usleep(ms * 1000);  //注意 usleep 传的是 微秒 ，所以要 *1000
+#endif
     SET_RET_V(MR_SUCCESS);
 }
 
@@ -558,7 +596,11 @@ datalen [IN] 声音数据长度
 loop [IN] 0:单次播放, 1:循环播放
 Return Value MR_SUCCESS 成功 MR_FAILED 失败
 */
-#ifdef __EMSCRIPTEN__
+#ifdef RETROM_WEB_HOST
+EM_JS(int32, js_mr_playSound, (int type, const void *data, uint32 dataLen, int32 loop), {
+    return Module.retromHost && Module.retromHost.playSound ? Module.retromHost.playSound(type, data, dataLen, loop) : 0;
+});
+#elif defined(__EMSCRIPTEN__)
 EM_JS(int32, js_mr_playSound, (int type, const void *data, uint32 dataLen, int32 loop), {
     return js_playSound(type, data, dataLen, loop);
 });
@@ -584,7 +626,11 @@ static void br_mr_playSound(BridgeMap *o, uc_engine *uc) {
 type [IN] 声音数据类型，见MR_SOUND_TYPE定义，此函数支持MR_SOUND_MIDI MR_SOUND_WAV MR_SOUND_MP3
 Return Value MR_SUCCESS 成功 MR_FAILED 失败
 */
-#ifdef __EMSCRIPTEN__
+#ifdef RETROM_WEB_HOST
+EM_JS(int32, js_mr_stopSound, (int type), {
+    return Module.retromHost && Module.retromHost.stopSound ? Module.retromHost.stopSound(type) : 0;
+});
+#elif defined(__EMSCRIPTEN__)
 EM_JS(int32, js_mr_stopSound, (int type), {
     return js_stopSound(type);
 });
@@ -603,7 +649,11 @@ static void br_mr_stopSound(BridgeMap *o, uc_engine *uc) {
 #endif
 }
 
-#ifdef __EMSCRIPTEN__
+#ifdef RETROM_WEB_HOST
+EM_JS(int32, js_mr_startShake, (int32 ms), {
+    return Module.retromHost && Module.retromHost.startShake ? Module.retromHost.startShake(ms) : 0;
+});
+#elif defined(__EMSCRIPTEN__)
 EM_JS(int32, js_mr_startShake, (int32 ms), {
     return js_startShake(ms);
 });
@@ -621,7 +671,11 @@ static void br_mr_startShake(BridgeMap *o, uc_engine *uc) {
 #endif
 }
 
-#ifdef __EMSCRIPTEN__
+#ifdef RETROM_WEB_HOST
+EM_JS(int32, js_mr_stopShake, (), {
+    return Module.retromHost && Module.retromHost.stopShake ? Module.retromHost.stopShake() : 0;
+});
+#elif defined(__EMSCRIPTEN__)
 EM_JS(int32, js_mr_stopShake, (), {
     return js_stopShake();
 });
@@ -657,7 +711,11 @@ type [IN]对话框类型：MR_DIALOG_OK MR_DIALOG_OK_CANCEL MR_DIALOG_CANCEL
 
 Return Value 正整数 对话框句柄 MR_FAILED 失败
 */
-#ifdef __EMSCRIPTEN__
+#ifdef RETROM_WEB_HOST
+EM_JS(int32, js_mr_dialogCreate, (const char *title, const char *text, int32 type), {
+    return Module.retromHost && Module.retromHost.dialogCreate ? Module.retromHost.dialogCreate(title, text, type) : -1;
+});
+#elif defined(__EMSCRIPTEN__)
 EM_JS(int32, js_mr_dialogCreate, (const char *title, const char *text, int32 type), {
     return js_dialogCreate(title, text, type);
 });
@@ -678,7 +736,11 @@ static void br_mr_dialogCreate(BridgeMap *o, uc_engine *uc) {
 #endif
 }
 
-#ifdef __EMSCRIPTEN__
+#ifdef RETROM_WEB_HOST
+EM_JS(int32, js_mr_dialogRelease, (int32 dialog), {
+    return Module.retromHost && Module.retromHost.dialogRelease ? Module.retromHost.dialogRelease(dialog) : 0;
+});
+#elif defined(__EMSCRIPTEN__)
 EM_JS(int32, js_mr_dialogRelease, (int32 dialog), {
     return js_dialogRelease(dialog);
 });
@@ -704,7 +766,11 @@ text [IN]对话框内容，unicode编码，网络字节序
 type [IN]若type为-1，表示type不变,见定义MR_DIALOG_OK MR_DIALOG_OK_CANCEL MR_DIALOG_CANCEL
 Return Value MR_SUCCESS 成功 MR_FAILED 失败
 */
-#ifdef __EMSCRIPTEN__
+#ifdef RETROM_WEB_HOST
+EM_JS(int32, js_mr_dialogRefresh, (int32 dialog, const char *title, const char *text, int32 type), {
+    return Module.retromHost && Module.retromHost.dialogRefresh ? Module.retromHost.dialogRefresh(dialog, title, text, type) : 0;
+});
+#elif defined(__EMSCRIPTEN__)
 EM_JS(int32, js_mr_dialogRefresh, (int32 dialog, const char *title, const char *text, int32 type), {
     return js_dialogRefresh(dialog, title, text, type);
 });
@@ -738,7 +804,11 @@ Remarks
    如果用户选择了文本框上的某个键，系统将构造Mythroad应用消息，通过mrc_event函数传送给Mythroad 平台，消息类型为MR_DIALOG_EVENT，参数为该按键的ID。
    "确定"键ID为：MR_DIALOG_KEY_OK；"取消"键ID为：MR_DIALOG_KEY_CANCEL。
 */
-#ifdef __EMSCRIPTEN__
+#ifdef RETROM_WEB_HOST
+EM_JS(int32, js_mr_textCreate, (const char *title, const char *text, int32 type), {
+    return Module.retromHost && Module.retromHost.textCreate ? Module.retromHost.textCreate(title, text, type) : -1;
+});
+#elif defined(__EMSCRIPTEN__)
 EM_JS(int32, js_mr_textCreate, (const char *title, const char *text, int32 type), {
     return js_textCreate(title, text, type);
 });
@@ -759,7 +829,11 @@ static void br_mr_textCreate(BridgeMap *o, uc_engine *uc) {
 #endif
 }
 
-#ifdef __EMSCRIPTEN__
+#ifdef RETROM_WEB_HOST
+EM_JS(int32, js_mr_textRelease, (int32 handle), {
+    return Module.retromHost && Module.retromHost.textRelease ? Module.retromHost.textRelease(handle) : 0;
+});
+#elif defined(__EMSCRIPTEN__)
 EM_JS(int32, js_mr_textRelease, (int32 handle), {
     return js_textRelease(handle);
 });
@@ -777,7 +851,11 @@ static void br_mr_textRelease(BridgeMap *o, uc_engine *uc) {
 #endif
 }
 
-#ifdef __EMSCRIPTEN__
+#ifdef RETROM_WEB_HOST
+EM_JS(int32, js_mr_textRefresh, (int32 handle, const char *title, const char *text), {
+    return Module.retromHost && Module.retromHost.textRefresh ? Module.retromHost.textRefresh(handle, title, text) : 0;
+});
+#elif defined(__EMSCRIPTEN__)
 EM_JS(int32, js_mr_textRefresh, (int32 handle, const char *title, const char *text), {
     return js_textRefresh(handle, title, text);
 });
@@ -817,7 +895,11 @@ Remarks
 Mythroad应用，消息类型为MR_DIALOG_EVENT，参数为该按键的ID;"确定"键ID为：MR_DIALOG_KEY_OK；
 "取消"键ID为：MR_DIALOG_KEY_CANCEL。
 */
-#ifdef __EMSCRIPTEN__
+#ifdef RETROM_WEB_HOST
+EM_JS(int32, js_mr_editCreate, (const char *title, const char *text, int32 type, int32 max_size), {
+    return Module.retromHost && Module.retromHost.editCreate ? Module.retromHost.editCreate(title, text, type, max_size) : -1;
+});
+#elif defined(__EMSCRIPTEN__)
 EM_JS(int32, js_mr_editCreate, (const char *title, const char *text, int32 type, int32 max_size), {
     return js_editCreate(title, text, type, max_size);
 });
@@ -839,7 +921,11 @@ static void br_mr_editCreate(BridgeMap *o, uc_engine *uc) {
 #endif
 }
 
-#ifdef __EMSCRIPTEN__
+#ifdef RETROM_WEB_HOST
+EM_JS(int32, js_mr_editRelease, (int32 edit), {
+    return Module.retromHost && Module.retromHost.editRelease ? Module.retromHost.editRelease(edit) : 0;
+});
+#elif defined(__EMSCRIPTEN__)
 EM_JS(int32, js_mr_editRelease, (int32 edit), {
     return js_editRelease(edit);
 });
@@ -861,7 +947,7 @@ static void br_mr_editRelease(BridgeMap *o, uc_engine *uc) {
 获取编辑框内容，unicode编码。调用者若需在编辑框释放后仍然使用编辑框的内容，需要自行保存该内容。该函数需要在编辑框释放之前调用。
 Return Value 非NULL 编辑框的内容指针，unicode编码, NULL 失败
 */
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) && !defined(RETROM_WEB_HOST)
 EM_JS(const char *, js_mr_editGetText, (int32 edit), {
     return js_editGetText(edit);
 });
@@ -872,12 +958,12 @@ static void br_mr_editGetText(BridgeMap *o, uc_engine *uc) {
     LOG("ext call %s()\n", o->name);
     int32_t edit;
     uc_reg_read(uc, UC_ARM_REG_R0, &edit);
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) && !defined(RETROM_WEB_HOST)
     char *str = (char *)js_mr_editGetText(edit);
-    SET_RET_V(toMrpMemAddr(str));
+    SET_RET_V(str ? toMrpMemAddr(str) : 0);
 #else
     char *str = editGetText(edit);
-    SET_RET_V(toMrpMemAddr(str));
+    SET_RET_V(str ? toMrpMemAddr(str) : 0);
 #endif
 }
 
@@ -1097,14 +1183,31 @@ static void hook_code(uc_engine *uc, uint64_t address, uint32_t size, void *user
         BridgeMap *obj = mobj->data;
         if (obj->type == MAP_FUNC) {
             if (obj->fn == NULL) {
+#ifdef RETROM_WEB_HOST
+                char msg[128];
+                snprintf(msg, sizeof(msg), "VMRP_UNIMPLEMENTED_%s", obj->name ? obj->name : "FUNC");
+                retrom_on_fatal_error(msg);
+                uc_emu_stop(uc);
+#else
                 printf("!!! %s() Not yet implemented function !!! \n", obj->name);
                 exit(1);
+#endif
                 return;
             }
             obj->fn(obj, uc);
 
-            uint32_t _lr;
+            uint32_t _lr = 0;
             uc_reg_read(uc, UC_ARM_REG_LR, &_lr);
+#ifdef RETROM_WEB_HOST
+            uint32_t _cpsr = 0;
+            uc_reg_read(uc, UC_ARM_REG_CPSR, &_cpsr);
+            if (_lr & 1u) {
+                _cpsr |= (1u << 5);
+            } else {
+                _cpsr &= ~(1u << 5);
+            }
+            uc_reg_write(uc, UC_ARM_REG_CPSR, &_cpsr);
+#endif
             uc_reg_write(uc, UC_ARM_REG_PC, &_lr);
             return;
         }
@@ -1149,8 +1252,27 @@ static void *hooks_init(uc_engine *uc, BridgeMap *map, uint32_t mapCount, uint32
     return ptr;
 end:
     my_freeExt(ptr);
+#ifndef RETROM_WEB_HOST
     exit(1);
+#endif
     return NULL;
+}
+
+void bridge_shutdown(void) {
+    struct rb_node *node;
+    while ((node = rb_first(&root)) != NULL) {
+        uIntMap *mobj = rb_entry(node, uIntMap, node);
+        rb_erase(node, &root);
+        free(mobj);
+    }
+    mr_table = NULL;
+    mr_c_function_P = NULL;
+    dsm_require_funcs = NULL;
+    mr_c_event = NULL;
+    dsm_event = NULL;
+    mr_start_dsm_param = NULL;
+    mr_extHelper_addr = 0;
+    readdirSharedMem = NULL;
 }
 
 static void runCode(uc_engine *uc, uint32_t startAddr, uint32_t stopAddr, bool isThumb) {
@@ -1160,20 +1282,32 @@ static void runCode(uc_engine *uc, uint32_t startAddr, uint32_t stopAddr, bool i
     startAddr = isThumb ? (startAddr | 1) : startAddr;
     uc_err err = uc_emu_start(uc, startAddr, stopAddr, 0, 0);  // 似乎unicorn 1.0.2之前并不会在pc==stopAddr时立即停止
     if (err) {
+#ifdef RETROM_WEB_HOST
+        char msg[128];
+        snprintf(msg, sizeof(msg), "VMRP_EMU_ERROR_%u", (unsigned)err);
+        retrom_on_fatal_error(msg);
+#else
         printf("Failed on uc_emu_start() with error returned: %u (%s)\n", err, uc_strerror(err));
         exit(1);
+#endif
     }
 }
 
 uc_err bridge_init(uc_engine *uc) {
     if (pthread_mutex_init(&mutex, NULL) != 0) {
         perror("mutex init fail");
-        exit(EXIT_FAILURE);
+        return UC_ERR_EXCEPTION;
     }
     uint32_t len = 4 * countof(mr_table_funcMap);  // 因为都是指针，所以直接可以算出来总内存大小
     mr_table = hooks_init(uc, mr_table_funcMap, countof(mr_table_funcMap), len);
+    if (!mr_table) {
+        return UC_ERR_NOMEM;
+    }
 
     dsm_require_funcs = hooks_init(uc, dsm_require_funcs_funcMap, countof(dsm_require_funcs_funcMap), sizeof(DSM_REQUIRE_FUNCS));
+    if (!dsm_require_funcs) {
+        return UC_ERR_NOMEM;
+    }
 #ifdef __EMSCRIPTEN__
     ((DSM_REQUIRE_FUNCS *)dsm_require_funcs)->flags = FLAG_USE_UTF8_FS;  // wasm文件系统是UTF8编码
 #else

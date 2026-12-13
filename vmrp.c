@@ -10,12 +10,18 @@
 #include "./header/memory.h"
 #include "./header/utils.h"
 #include "./header/debug.h"
+#ifdef RETROM_WEB_HOST
+#include "./platform/retrom/retrom_accel.h"
+#endif
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #endif
 
-static uint8_t *mrpMem;  // 模拟器的全部内存
+static uint8_t *mrpMem = NULL;  // 模拟器的全部内存
+#ifdef RETROM_WEB_HOST
+static uint8_t *lowMem = NULL;
+#endif
 static uc_engine *uc = NULL;
 
 // 返回的内存禁止free
@@ -57,9 +63,20 @@ static bool hook_mem_invalid(uc_engine *uc, uc_mem_type type, uint64_t address, 
     return false;
 }
 
-int freeVmrp(uc_engine *uc) {
-    free(mrpMem);
-    uc_close(uc);
+int freeVmrp(uc_engine *engine) {
+    if (engine) {
+        uc_close(engine);
+    }
+    if (mrpMem) {
+        free(mrpMem);
+        mrpMem = NULL;
+    }
+#ifdef RETROM_WEB_HOST
+    if (lowMem) {
+        free(lowMem);
+        lowMem = NULL;
+    }
+#endif
     return 0;
 }
 
@@ -73,6 +90,9 @@ uc_engine *initVmrp() {
         printf("Failed on uc_open() with error returned: %u (%s)\n", err, uc_strerror(err));
         return NULL;
     }
+#ifdef RETROM_WEB_HOST
+    uc_ctl_set_cpu_model(uc, UC_CPU_ARM_926);
+#endif
 
     mrpMem = malloc(TOTAL_MEMORY);
     // unicorn存在BUG，UC_HOOK_MEM_INVALID只能拦截第一次UC_MEM_FETCH_PROT，所以干脆设置成可执行，统一在UC_HOOK_CODE事件中处理
@@ -89,16 +109,12 @@ uc_engine *initVmrp() {
         goto end;
     }
 
-#if 0 
-    // 一些游戏检测内存时会去读写0-CODE_ADDRESS地址的值, 不清楚为什么要这样做，如果这块内存没有映射到unicorn会因为无效的内存访问导致程序退出
-    // 映射一块内存后那些无法运行的游戏就能打开了，没有深入去研究，先记录在这里
-    char *ppp = malloc(CODE_ADDRESS);
-    // memset(ppp, 0xFF, CODE_ADDRESS);
-    memset(ppp, 0, CODE_ADDRESS);
-    uc_mem_map_ptr(uc, 0, CODE_ADDRESS, UC_PROT_ALL, ppp);
-
-    // uc_mem_map(uc, 0, CODE_ADDRESS, UC_PROT_ALL);
-    // uc_hook_add(uc, &trace, UC_HOOK_MEM_VALID, hook_mem_valid, NULL, 0, CODE_ADDRESS);
+#ifdef RETROM_WEB_HOST
+    // Map low address range (0..CODE_ADDRESS) as non-executable zeroed memory so games probing low addresses do not crash.
+    lowMem = calloc(1, CODE_ADDRESS);
+    if (lowMem) {
+        uc_mem_map_ptr(uc, 0, CODE_ADDRESS, UC_PROT_READ | UC_PROT_WRITE, lowMem);
+    }
 #endif
 
 #ifdef DEBUG
@@ -145,13 +161,67 @@ int32_t timer() {
 int32_t loadCode() {
     char *filename = "cfunction.ext";
     int32_t len = my_getLen(filename);
+    if (len <= 0 || (uint32_t)len > CODE_SIZE) {
+        return MR_FAILED;
+    }
     char *buf = readFile(filename);
     if (buf == NULL) {
         return MR_FAILED;
     }
     uc_mem_write(uc, CODE_ADDRESS, buf, len);
+#ifdef RETROM_WEB_HOST
+    retrom_accel_attach(uc, (const uint8_t *)buf, (size_t)len);
+#endif
+    free(buf);
     return MR_SUCCESS;
 }
+
+#ifdef RETROM_WEB_HOST
+void stopVmrp(void) {
+    if (uc) {
+        uc_emu_stop(uc);
+        freeVmrp(uc);
+        uc = NULL;
+    } else {
+        freeVmrp(NULL);
+    }
+    bridge_shutdown();
+    fileLib_shutdown();
+}
+
+int startVmrpWithGame(const char *filename, const char *extName) {
+    if (uc != NULL) {
+        stopVmrp();
+    }
+    uc = initVmrp();
+    if (uc == NULL) {
+        printf("initVmrp() fail.\n");
+        return MR_FAILED;
+    }
+
+    if (loadCode() == MR_FAILED) {
+        printf("loadCode fail.\n");
+        stopVmrp();
+        return MR_FAILED;
+    }
+    bridge_ext_init(uc);
+
+    if (bridge_dsm_init(uc) != MR_SUCCESS) {
+        printf("bridge_dsm_init fail.\n");
+        stopVmrp();
+        return MR_FAILED;
+    }
+
+    char *targetFile = (char *)(filename && filename[0] ? filename : "dsm_gm.mrp");
+    char *targetExt = (char *)(extName && extName[0] ? extName : "start.mr");
+    int32_t ret = bridge_dsm_mr_start_dsm(uc, targetFile, targetExt, NULL);
+    if (ret != MR_SUCCESS) {
+        printf("bridge_dsm_mr_start_dsm('%s','%s',NULL) failed: 0x%X\n", targetFile, targetExt, ret);
+        return MR_FAILED;
+    }
+    return MR_SUCCESS;
+}
+#endif
 
 int startVmrp() {
     uc = initVmrp();

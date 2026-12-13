@@ -21,7 +21,11 @@
 #if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
 #define EM_PORT_API(rettype) rettype EMSCRIPTEN_KEEPALIVE
+#ifdef RETROM_WEB_HOST
+#include <unicorn/unicorn.h>
+#else
 #include "../wasm/unicorn/unicorn.h"
+#endif
 #else
 #define EM_PORT_API(rettype) rettype
 #endif

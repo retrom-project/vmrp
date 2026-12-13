@@ -39,9 +39,17 @@ extern int32_t timerStop();
 extern int32_t editCreate(const char *title, const char *text, int32_t type, int32_t max_size);
 extern int32 editRelease(int32 edit);
 extern char *editGetText(int32 edit);
+#ifdef RETROM_WEB_HOST
+extern void retrom_on_exit_requested(void);
+extern void retrom_on_fatal_error(const char *msg);
+#endif
 
 uc_err bridge_init(uc_engine *uc);
 uc_err bridge_ext_init(uc_engine *uc);
+void bridge_shutdown(void);
+#ifdef RETROM_WEB_HOST
+void bridge_set_heap_kb(uint32_t heap_kb);
+#endif
 
 int32_t bridge_dsm_init(uc_engine *uc);
 int32_t bridge_dsm_mr_start_dsm(uc_engine *uc, char *filename, char *ext, char *entry);
