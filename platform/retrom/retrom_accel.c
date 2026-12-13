@@ -17,18 +17,27 @@
 #define CFUNC_EXPECTED_LEN   332116u
 #define CFUNC_EXPECTED_CRC32 0xf0b26945u
 
-#define VA_MEMCMP2    0x94e60u
-#define VA_MEMCPY2    0x94e94u
-#define VA_MEMMOVE2   0x94eb4u
-#define VA_MEMSET2    0x94f04u
-#define VA_MR_INFLATE 0xa0cf8u
-#define VA_MR_MALLOC  0xa17d0u
-#define VA_MR_PLATEX  0xa1ea0u
-#define VA_MR_UPDCRC  0xa408cu
+#define VA_MEMCMP2       0x94e60u
+#define VA_MEMCPY2       0x94e94u
+#define VA_MEMMOVE2      0x94eb4u
+#define VA_MEMSET2       0x94f04u
+#define VA_MR_GETUSER    0xa07a8u
+#define VA_MR_INFLATE    0xa0cf8u
+#define VA_MR_MALLOC     0xa17d0u
+#define VA_MR_PLATEX     0xa1ea0u
+#define VA_MR_UPDCRC     0xa408cu
+
+/* MTK on-chip internal SRAM (ISRAM/TCM) windows used by Sky-Mobi graphics.ext on MT6225/6228/6235. */
+#define MTK_ISRAM_A_ADDR 0xa000d000u
+#define MTK_ISRAM_B_ADDR 0x40017000u
+#define MTK_ISRAM_SIZE   (64u * 1024u)
+#define MTK_PLAT_VER_MT6225 101030182u
 
 #define EXRAM_MAX_SLOTS 32
 static uint32_t g_exram_addrs[EXRAM_MAX_SLOTS];
 static uint32_t g_exram_count = 0;
+static uint8_t g_mtk_isram_a[MTK_ISRAM_SIZE];
+static uint8_t g_mtk_isram_b[MTK_ISRAM_SIZE];
 
 /* RW segment (R9 / SB) offsets inside the verified cfunction.ext binary. */
 #define R9_OFF_CRC_STATE   0x114u
@@ -819,6 +828,27 @@ static void hook_mr_malloc_screenbuf(uc_engine *uc, uint64_t address, uint32_t s
     arm_return_with_r0(uc, mrp_addr);
 }
 
+static void hook_mr_getUserInfo(uc_engine *uc, uint64_t address, uint32_t size, void *user_data) {
+    (void)address; (void)size; (void)user_data;
+    uint32_t info = 0;
+    uc_reg_read(uc, UC_ARM_REG_R0, &info);
+    if (!info) {
+        arm_return_with_r0(uc, (uint32_t)MR_FAILED);
+        return;
+    }
+    if (!mrp_range_valid(info, 64)) {
+        return;
+    }
+    uint8_t *p = (uint8_t *)getMrpMemPtr(info);
+    memset(p, 0, 64);
+    memcpy(p + 0, "864086040622841", 16);
+    memcpy(p + 16, "460019707327302", 16);
+    memcpy(p + 32, "vmrp", 5);
+    memcpy(p + 40, "vmrp", 5);
+    *(uint32_t *)(p + 48) = MTK_PLAT_VER_MT6225;
+    arm_return_with_r0(uc, (uint32_t)MR_SUCCESS);
+}
+
 void retrom_accel_attach(uc_engine *uc, const uint8_t *code_buf, size_t code_len) {
     g_exram_count = 0;
     if (!uc || !code_buf || code_len != CFUNC_EXPECTED_LEN) {
@@ -828,10 +858,16 @@ void retrom_accel_attach(uc_engine *uc, const uint8_t *code_buf, size_t code_len
     if (crc != CFUNC_EXPECTED_CRC32) {
         return;
     }
+    memset(g_mtk_isram_a, 0, sizeof(g_mtk_isram_a));
+    memset(g_mtk_isram_b, 0, sizeof(g_mtk_isram_b));
+    uc_mem_map_ptr(uc, MTK_ISRAM_A_ADDR, sizeof(g_mtk_isram_a), UC_PROT_ALL, g_mtk_isram_a);
+    uc_mem_map_ptr(uc, MTK_ISRAM_B_ADDR, sizeof(g_mtk_isram_b), UC_PROT_ALL, g_mtk_isram_b);
+
     uc_hook h;
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_inflate, NULL, VA_MR_INFLATE, VA_MR_INFLATE);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_updcrc, NULL, VA_MR_UPDCRC, VA_MR_UPDCRC);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_platEx, NULL, VA_MR_PLATEX, VA_MR_PLATEX);
+    uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_getUserInfo, NULL, VA_MR_GETUSER, VA_MR_GETUSER);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_malloc_screenbuf, NULL, VA_MR_MALLOC, VA_MR_MALLOC);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_memcpy2, NULL, VA_MEMCPY2, VA_MEMCPY2);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_memmove2, NULL, VA_MEMMOVE2, VA_MEMMOVE2);
