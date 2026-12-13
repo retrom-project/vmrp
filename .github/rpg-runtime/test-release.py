@@ -16,6 +16,7 @@ def main():
 
     host_c = (ROOT / "platform/retrom/retrom_host.c").read_text(encoding="utf-8")
     for fn in [
+        "retrom_set_heap_kb",
         "retrom_init",
         "retrom_shutdown",
         "retrom_event",

@@ -307,6 +307,14 @@ static void br_log(BridgeMap *o, uc_engine *uc) {
     // dumpREG(uc);
 }
 
+static uint32_t g_mrp_heap_kb = 4096;
+
+#ifdef RETROM_WEB_HOST
+void bridge_set_heap_kb(uint32_t heap_kb) {
+    g_mrp_heap_kb = (heap_kb >= 512u && heap_kb <= 4096u) ? heap_kb : 4096u;
+}
+#endif
+
 static void br_mem_get(BridgeMap *o, uc_engine *uc) {
     // int32 (*mem_get)(char **mem_base, uint32 *mem_len);
     uint32_t mem_base, mem_len;
@@ -315,7 +323,7 @@ static void br_mem_get(BridgeMap *o, uc_engine *uc) {
 
     LOG("ext call %s()\n", o->name);
 
-    uint32_t len = 1024 * 1024 * 4;
+    uint32_t len = g_mrp_heap_kb * 1024u;
     uint32_t buffer = toMrpMemAddr(my_mallocExt(len));
 
     printf("br_mem_get base=0x%X len=%d(%d kb) =================\n", buffer, len, len / 1024);

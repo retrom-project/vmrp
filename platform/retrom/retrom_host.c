@@ -166,6 +166,11 @@ int32 my_sendto(int32 s, const char *buf, int len, int32 ip, uint16 port) {
 }
 
 EMSCRIPTEN_KEEPALIVE
+void retrom_set_heap_kb(int32_t heap_kb) {
+    bridge_set_heap_kb(heap_kb > 0 ? (uint32_t)heap_kb : 4096u);
+}
+
+EMSCRIPTEN_KEEPALIVE
 int32_t retrom_init(const char *mrp_filename, const char *ext_name) {
     g_exit_requested = 0;
     g_fatal_error[0] = '\0';
@@ -189,6 +194,7 @@ void retrom_shutdown(void) {
     g_running = false;
     js_retrom_timer_stop();
     g_edit_text = NULL;
+    bridge_set_heap_kb(4096u);
     stopVmrp();
 }
 
