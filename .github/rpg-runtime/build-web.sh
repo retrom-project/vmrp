@@ -25,7 +25,9 @@ EOF
 chmod +x "$STUB_BIN/pkg-config"
 export PATH="$STUB_BIN:$PATH"
 
-if [ ! -f "$UNICORN_BUILD/libunicorn.a" ]; then
+PATCH_MARKER="$BUILD_DIR/.unicorn-patched-commit"
+BUILT_MARKER="$UNICORN_BUILD/.unicorn-built-marker"
+if [ ! -f "$UNICORN_BUILD/libunicorn.a" ] || ! cmp -s "$PATCH_MARKER" "$BUILT_MARKER"; then
   rm -rf "$UNICORN_BUILD"
   emcmake cmake \
     -B "$UNICORN_BUILD" \
@@ -39,6 +41,7 @@ if [ ! -f "$UNICORN_BUILD/libunicorn.a" ]; then
     -DUNICORN_LEGACY_STATIC_ARCHIVE=ON \
     -DCMAKE_C_FLAGS="-ffile-prefix-map=$SOURCE_DIR=/src -ffile-prefix-map=$BUILD_DIR=/build"
   emmake cmake --build "$UNICORN_BUILD" --target unicorn_archive -j"$(nproc)"
+  cp "$PATCH_MARKER" "$BUILT_MARKER"
 fi
 
 EXPORTED_FUNCTIONS='["_malloc","_free","_retrom_set_heap_kb","_retrom_init","_retrom_shutdown","_retrom_event","_retrom_timer_fire","_retrom_width","_retrom_height","_retrom_pixels","_retrom_frame_seq","_retrom_set_edit_text","_retrom_get_exit_requested","_retrom_get_fatal_error"]'

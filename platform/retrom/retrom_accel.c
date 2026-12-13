@@ -1,5 +1,9 @@
 #include "retrom_accel.h"
 
+#ifdef RETROM_WEB_HOST
+#include <emscripten.h>
+#endif
+
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -24,6 +28,11 @@
 #define VA_MR_GETUSER    0xa07a8u
 #define VA_MR_INFLATE    0xa0cf8u
 #define VA_MR_MALLOC     0xa17d0u
+#define VA_MR_MENU_CREATE  0xa1b28u
+#define VA_MR_MENU_REFRESH 0xa1b30u
+#define VA_MR_MENU_RELEASE 0xa1b38u
+#define VA_MR_MENU_SETITEM 0xa1b40u
+#define VA_MR_MENU_SHOW    0xa1b48u
 #define VA_MR_PLATEX     0xa1ea0u
 #define VA_MR_UPDCRC     0xa408cu
 
@@ -849,6 +858,80 @@ static void hook_mr_getUserInfo(uc_engine *uc, uint64_t address, uint32_t size, 
     arm_return_with_r0(uc, (uint32_t)MR_SUCCESS);
 }
 
+#ifdef RETROM_WEB_HOST
+EM_JS(int32_t, js_mr_menuCreate, (const char *title, int32_t num), {
+    return Module.retromHost && Module.retromHost.menuCreate ? Module.retromHost.menuCreate(title, num) : -1;
+});
+EM_JS(int32_t, js_mr_menuSetItem, (int32_t menu, const char *text, int32_t index), {
+    return Module.retromHost && Module.retromHost.menuSetItem ? Module.retromHost.menuSetItem(menu, text, index) : -1;
+});
+EM_JS(int32_t, js_mr_menuShow, (int32_t menu), {
+    return Module.retromHost && Module.retromHost.menuShow ? Module.retromHost.menuShow(menu) : 1;
+});
+EM_JS(int32_t, js_mr_menuRelease, (int32_t menu), {
+    return Module.retromHost && Module.retromHost.menuRelease ? Module.retromHost.menuRelease(menu) : 1;
+});
+EM_JS(int32_t, js_mr_menuRefresh, (int32_t menu), {
+    return Module.retromHost && Module.retromHost.menuRefresh ? Module.retromHost.menuRefresh(menu) : 1;
+});
+#else
+static int32_t js_mr_menuCreate(const char *title, int32_t num) { (void)title; (void)num; return MR_FAILED; }
+static int32_t js_mr_menuSetItem(int32_t menu, const char *text, int32_t index) { (void)menu; (void)text; (void)index; return MR_FAILED; }
+static int32_t js_mr_menuShow(int32_t menu) { (void)menu; return MR_IGNORE; }
+static int32_t js_mr_menuRelease(int32_t menu) { (void)menu; return MR_IGNORE; }
+static int32_t js_mr_menuRefresh(int32_t menu) { (void)menu; return MR_IGNORE; }
+#endif
+
+static inline const char *guest_ucs2_ptr(uint32_t addr) {
+    if (!addr || !mrp_range_valid(addr, 2)) {
+        return NULL;
+    }
+    return (const char *)getMrpMemPtr(addr);
+}
+
+static void hook_mr_menuCreate(uc_engine *uc, uint64_t address, uint32_t size, void *user_data) {
+    (void)address; (void)size; (void)user_data;
+    uint32_t title = 0, num = 0;
+    uc_reg_read(uc, UC_ARM_REG_R0, &title);
+    uc_reg_read(uc, UC_ARM_REG_R1, &num);
+    int32_t rc = js_mr_menuCreate(guest_ucs2_ptr(title), (int32_t)(int16_t)(num & 0xffffu));
+    arm_return_with_r0(uc, (uint32_t)rc);
+}
+
+static void hook_mr_menuSetItem(uc_engine *uc, uint64_t address, uint32_t size, void *user_data) {
+    (void)address; (void)size; (void)user_data;
+    uint32_t menu = 0, text = 0, index = 0;
+    uc_reg_read(uc, UC_ARM_REG_R0, &menu);
+    uc_reg_read(uc, UC_ARM_REG_R1, &text);
+    uc_reg_read(uc, UC_ARM_REG_R2, &index);
+    int32_t rc = js_mr_menuSetItem((int32_t)menu, guest_ucs2_ptr(text), (int32_t)index);
+    arm_return_with_r0(uc, (uint32_t)rc);
+}
+
+static void hook_mr_menuShow(uc_engine *uc, uint64_t address, uint32_t size, void *user_data) {
+    (void)address; (void)size; (void)user_data;
+    uint32_t menu = 0;
+    uc_reg_read(uc, UC_ARM_REG_R0, &menu);
+    int32_t rc = js_mr_menuShow((int32_t)menu);
+    arm_return_with_r0(uc, (uint32_t)rc);
+}
+
+static void hook_mr_menuRelease(uc_engine *uc, uint64_t address, uint32_t size, void *user_data) {
+    (void)address; (void)size; (void)user_data;
+    uint32_t menu = 0;
+    uc_reg_read(uc, UC_ARM_REG_R0, &menu);
+    int32_t rc = js_mr_menuRelease((int32_t)menu);
+    arm_return_with_r0(uc, (uint32_t)rc);
+}
+
+static void hook_mr_menuRefresh(uc_engine *uc, uint64_t address, uint32_t size, void *user_data) {
+    (void)address; (void)size; (void)user_data;
+    uint32_t menu = 0;
+    uc_reg_read(uc, UC_ARM_REG_R0, &menu);
+    int32_t rc = js_mr_menuRefresh((int32_t)menu);
+    arm_return_with_r0(uc, (uint32_t)rc);
+}
+
 void retrom_accel_attach(uc_engine *uc, const uint8_t *code_buf, size_t code_len) {
     g_exram_count = 0;
     if (!uc || !code_buf || code_len != CFUNC_EXPECTED_LEN) {
@@ -869,6 +952,11 @@ void retrom_accel_attach(uc_engine *uc, const uint8_t *code_buf, size_t code_len
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_platEx, NULL, VA_MR_PLATEX, VA_MR_PLATEX);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_getUserInfo, NULL, VA_MR_GETUSER, VA_MR_GETUSER);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_malloc_screenbuf, NULL, VA_MR_MALLOC, VA_MR_MALLOC);
+    uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_menuCreate, NULL, VA_MR_MENU_CREATE, VA_MR_MENU_CREATE);
+    uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_menuSetItem, NULL, VA_MR_MENU_SETITEM, VA_MR_MENU_SETITEM);
+    uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_menuShow, NULL, VA_MR_MENU_SHOW, VA_MR_MENU_SHOW);
+    uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_menuRelease, NULL, VA_MR_MENU_RELEASE, VA_MR_MENU_RELEASE);
+    uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_menuRefresh, NULL, VA_MR_MENU_REFRESH, VA_MR_MENU_REFRESH);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_memcpy2, NULL, VA_MEMCPY2, VA_MEMCPY2);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_memmove2, NULL, VA_MEMMOVE2, VA_MEMMOVE2);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_memset2, NULL, VA_MEMSET2, VA_MEMSET2);

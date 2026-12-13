@@ -62,8 +62,21 @@ def apply_patch(repo: Path, patch: Path):
     run(["git", "-C", str(repo), "apply", str(patch)])
 
 
+def patch_tcg_temp_guard(unicorn_dir: Path):
+    """Stop TB translation before 32-bit host TCG temp slots overflow TCG_MAX_TEMPS."""
+    tcg_h = unicorn_dir / "qemu/include/tcg/tcg.h"
+    text = tcg_h.read_text()
+    guarded = "return tcg_ctx->nb_ops >= 4000 || tcg_ctx->nb_temps >= TCG_MAX_TEMPS - 256;"
+    if guarded in text:
+        return
+    original = "return tcg_ctx->nb_ops >= 4000;"
+    if original not in text:
+        raise RuntimeError(f"Expected tcg_op_buf_full return statement not found in {tcg_h}")
+    tcg_h.write_text(text.replace(original, guarded, 1))
+
+
 def main():
-    marker_val = f"{UNICORN_JS_COMMIT}:{UNICORN_COMMIT}"
+    marker_val = f"{UNICORN_JS_COMMIT}:{UNICORN_COMMIT}:tcg-temp-guard-v1"
     if PATCH_MARKER.is_file() and PATCH_MARKER.read_text().strip() == marker_val and (UNICORN_DIR / "qemu/include/exec/helper-adapter.h").is_file():
         return
 
@@ -78,6 +91,7 @@ def main():
         shutil.copy2(UNICORN_JS_DIR / "src/qemu/helper-adapter.h", adapter_dst)
     apply_patch(UNICORN_DIR, UNICORN_JS_DIR / "src/patches/unicorn-adapters.patch")
     apply_patch(UNICORN_DIR, UNICORN_JS_DIR / "src/patches/unicorn-ppc-fix.patch")
+    patch_tcg_temp_guard(UNICORN_DIR)
     run(["bash", "symbols.sh"], cwd=UNICORN_DIR)
 
     PATCH_MARKER.write_text(marker_val + "\n")
