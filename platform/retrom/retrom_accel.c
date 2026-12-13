@@ -21,22 +21,28 @@
 #define CFUNC_EXPECTED_LEN   332116u
 #define CFUNC_EXPECTED_CRC32 0xf0b26945u
 
-#define VA_MEMCMP2         0x94e60u
-#define VA_MEMCPY2         0x94e94u
-#define VA_MEMMOVE2        0x94eb4u
-#define VA_MEMSET2         0x94f04u
-#define VA_MR_GETSCREEN    0xa0758u
-#define VA_MR_GETUSER      0xa07a8u
-#define VA_MR_INFLATE      0xa0cf8u
-#define VA_MR_MALLOC       0xa17d0u
-#define VA_MR_MENU_CREATE  0xa1b28u
-#define VA_MR_MENU_REFRESH 0xa1b30u
-#define VA_MR_MENU_RELEASE 0xa1b38u
-#define VA_MR_MENU_SETITEM 0xa1b40u
-#define VA_MR_MENU_SHOW    0xa1b48u
-#define VA_MR_PLAT         0xa1cd8u
-#define VA_MR_PLATEX       0xa1ea0u
-#define VA_MR_UPDCRC       0xa408cu
+#define VA_DRAW_RECT        0x82c70u
+#define VA_DRAW_BITMAP      0x875c4u
+#define VA_DRAW_BITMAP_EX   0x87d24u
+#define VA_DRAW_POINT       0x882f4u
+#define VA_EFF_SET_CON      0x88710u
+#define VA_MEMCMP2          0x94e60u
+#define VA_MEMCPY2          0x94e94u
+#define VA_MEMMOVE2         0x94eb4u
+#define VA_MEMSET2          0x94f04u
+#define VA_MR_GETSCREEN     0xa0758u
+#define VA_MR_GETUSER       0xa07a8u
+#define VA_MR_INFLATE       0xa0cf8u
+#define VA_MR_MALLOC        0xa17d0u
+#define VA_MR_MENU_CREATE   0xa1b28u
+#define VA_MR_MENU_REFRESH  0xa1b30u
+#define VA_MR_MENU_RELEASE  0xa1b38u
+#define VA_MR_MENU_SETITEM  0xa1b40u
+#define VA_MR_MENU_SHOW     0xa1b48u
+#define VA_MR_PLAT          0xa1cd8u
+#define VA_MR_PLATEX        0xa1ea0u
+#define VA_TRANSBITMAP_DRAW 0xa3c34u
+#define VA_MR_UPDCRC        0xa408cu
 
 /* MTK on-chip internal SRAM (ISRAM/TCM) windows used by Sky-Mobi graphics.ext on MT6225/6228/6235. */
 #define MTK_ISRAM_A_ADDR 0xa000d000u
@@ -90,10 +96,9 @@ static inline bool mrp_range_valid(uint32_t addr, uint32_t len) {
     return addr >= START_ADDRESS && addr < END_ADDRESS && len <= (uint32_t)(END_ADDRESS - addr);
 }
 
-static inline void arm_return_with_r0(uc_engine *uc, uint32_t ret_val) {
+static inline void arm_return_void(uc_engine *uc) {
     uint32_t lr = 0;
     uint32_t cpsr = 0;
-    uc_reg_write(uc, UC_ARM_REG_R0, &ret_val);
     uc_reg_read(uc, UC_ARM_REG_LR, &lr);
     uc_reg_read(uc, UC_ARM_REG_CPSR, &cpsr);
     if (lr & 1u) {
@@ -103,6 +108,11 @@ static inline void arm_return_with_r0(uc_engine *uc, uint32_t ret_val) {
     }
     uc_reg_write(uc, UC_ARM_REG_CPSR, &cpsr);
     uc_reg_write(uc, UC_ARM_REG_PC, &lr);
+}
+
+static inline void arm_return_with_r0(uc_engine *uc, uint32_t ret_val) {
+    uc_reg_write(uc, UC_ARM_REG_R0, &ret_val);
+    arm_return_void(uc);
 }
 
 /* ==================== Raw DEFLATE (RFC 1951) native inflater ==================== */
@@ -1006,6 +1016,571 @@ static void hook_mr_menuRefresh(uc_engine *uc, uint64_t address, uint32_t size, 
     arm_return_with_r0(uc, (uint32_t)rc);
 }
 
+/* ==================== Native Drawing Accelerators ==================== */
+
+#define MR_BM_OR          0u
+#define MR_BM_XOR         1u
+#define MR_BM_COPY        2u
+#define MR_BM_NOT         3u
+#define MR_BM_MERGENOT    4u
+#define MR_BM_ANDNOT      5u
+#define MR_BM_TRANSPARENT 6u
+#define MR_BM_AND         7u
+#define MR_BM_GRAY        8u
+#define MR_BM_REVERSE     9u
+#define MR_SPRITE_TRANS   0x0400u
+#define MR_SPRITE_MASK    0x03ffu
+#define MR_TILE_SHIFT     11u
+
+static inline uint16_t mr_make_rgb565(uint32_t r, uint32_t g, uint32_t b) {
+    return (uint16_t)(((r >> 3) << 11) + ((g >> 2) << 5) + (b >> 3));
+}
+
+static inline bool read_screen_target(uc_engine *uc, uint16_t **out_buf, int32_t *out_w, int32_t *out_h) {
+    uint32_t r9 = 0;
+    uc_reg_read(uc, UC_ARM_REG_R9, &r9);
+    if (!mrp_range_valid(r9 + R9_OFF_SCREEN_BUF, 12)) {
+        return false;
+    }
+    uint32_t buf_addr = *(uint32_t *)getMrpMemPtr(r9 + R9_OFF_SCREEN_BUF);
+    int32_t sw = *(int32_t *)getMrpMemPtr(r9 + R9_OFF_SCREEN_W);
+    int32_t sh = *(int32_t *)getMrpMemPtr(r9 + R9_OFF_SCREEN_H);
+    if (!buf_addr || (buf_addr & 1u) || sw <= 0 || sh <= 0 || sw > 2048 || sh > 2048) {
+        return false;
+    }
+    uint32_t bytes = (uint32_t)sw * (uint32_t)sh * 2u;
+    if (!mrp_range_valid(buf_addr, bytes)) {
+        return false;
+    }
+    *out_buf = (uint16_t *)getMrpMemPtr(buf_addr);
+    *out_w = sw;
+    *out_h = sh;
+    return true;
+}
+
+static void hook_draw_point(uc_engine *uc, uint64_t address, uint32_t size, void *user_data) {
+    (void)address; (void)size; (void)user_data;
+    uint16_t *scr = NULL;
+    int32_t sw = 0, sh = 0;
+    if (!read_screen_target(uc, &scr, &sw, &sh)) {
+        return;
+    }
+    uint32_t r0 = 0, r1 = 0, r2 = 0;
+    uc_reg_read(uc, UC_ARM_REG_R0, &r0);
+    uc_reg_read(uc, UC_ARM_REG_R1, &r1);
+    uc_reg_read(uc, UC_ARM_REG_R2, &r2);
+    int32_t x = (int16_t)(r0 & 0xffffu);
+    int32_t y = (int16_t)(r1 & 0xffffu);
+    if (x >= 0 && y >= 0 && x < sw && y < sh) {
+        scr[y * sw + x] = (uint16_t)(r2 & 0xffffu);
+    }
+    arm_return_void(uc);
+}
+
+static void hook_draw_rect(uc_engine *uc, uint64_t address, uint32_t size, void *user_data) {
+    (void)address; (void)size; (void)user_data;
+    uint16_t *scr = NULL;
+    int32_t sw = 0, sh = 0;
+    if (!read_screen_target(uc, &scr, &sw, &sh)) {
+        return;
+    }
+    uint32_t r0 = 0, r1 = 0, r2 = 0, r3 = 0, sp = 0;
+    uc_reg_read(uc, UC_ARM_REG_R0, &r0);
+    uc_reg_read(uc, UC_ARM_REG_R1, &r1);
+    uc_reg_read(uc, UC_ARM_REG_R2, &r2);
+    uc_reg_read(uc, UC_ARM_REG_R3, &r3);
+    uc_reg_read(uc, UC_ARM_REG_SP, &sp);
+    if (!mrp_range_valid(sp, 12)) {
+        return;
+    }
+    const uint32_t *stk = (const uint32_t *)getMrpMemPtr(sp);
+    int32_t x = (int16_t)(r0 & 0xffffu);
+    int32_t y = (int16_t)(r1 & 0xffffu);
+    int32_t w = (int16_t)(r2 & 0xffffu);
+    int32_t h = (int16_t)(r3 & 0xffffu);
+    uint16_t color = mr_make_rgb565(stk[0] & 0xffu, stk[1] & 0xffu, stk[2] & 0xffu);
+
+    int32_t min_x = x > 0 ? x : 0;
+    int32_t min_y = y > 0 ? y : 0;
+    int32_t max_x = (x + w) < sw ? (x + w) : sw;
+    int32_t max_y = (y + h) < sh ? (y + h) : sh;
+    if (max_x > min_x && max_y > min_y) {
+        int32_t span = max_x - min_x;
+        uint16_t *first_row = scr + min_y * sw + min_x;
+        for (int32_t dx = 0; dx < span; dx++) {
+            first_row[dx] = color;
+        }
+        size_t row_bytes = (size_t)span * 2u;
+        for (int32_t dy = min_y + 1; dy < max_y; dy++) {
+            memcpy(scr + dy * sw + min_x, first_row, row_bytes);
+        }
+    }
+    arm_return_void(uc);
+}
+
+static void hook_eff_set_con(uc_engine *uc, uint64_t address, uint32_t size, void *user_data) {
+    (void)address; (void)size; (void)user_data;
+    uint16_t *scr = NULL;
+    int32_t sw = 0, sh = 0;
+    if (!read_screen_target(uc, &scr, &sw, &sh)) {
+        return;
+    }
+    uint32_t r0 = 0, r1 = 0, r2 = 0, r3 = 0, sp = 0;
+    uc_reg_read(uc, UC_ARM_REG_R0, &r0);
+    uc_reg_read(uc, UC_ARM_REG_R1, &r1);
+    uc_reg_read(uc, UC_ARM_REG_R2, &r2);
+    uc_reg_read(uc, UC_ARM_REG_R3, &r3);
+    uc_reg_read(uc, UC_ARM_REG_SP, &sp);
+    if (!mrp_range_valid(sp, 12)) {
+        return;
+    }
+    const uint32_t *stk = (const uint32_t *)getMrpMemPtr(sp);
+    int32_t x = (int16_t)(r0 & 0xffffu);
+    int32_t y = (int16_t)(r1 & 0xffffu);
+    int32_t w = (int16_t)(r2 & 0xffffu);
+    int32_t h = (int16_t)(r3 & 0xffffu);
+    int32_t perr = (int16_t)(stk[0] & 0xffffu);
+    int32_t perg = (int16_t)(stk[1] & 0xffffu);
+    int32_t perb = (int16_t)(stk[2] & 0xffffu);
+
+    int32_t min_x = x > 0 ? x : 0;
+    int32_t min_y = y > 0 ? y : 0;
+    int32_t max_x = (x + w) < sw ? (x + w) : sw;
+    int32_t max_y = (y + h) < sh ? (y + h) : sh;
+    for (int32_t dy = min_y; dy < max_y; dy++) {
+        uint16_t *dst = scr + dy * sw + min_x;
+        for (int32_t dx = min_x; dx < max_x; dx++) {
+            uint32_t c = *dst;
+            uint32_t out = ((((c & 0xf800u) * (uint32_t)perr) >> 8) & 0xf800u)
+                         | ((((c & 0x07e0u) * (uint32_t)perg) >> 8) & 0x07e0u)
+                         | ((((c & 0x001fu) * (uint32_t)perb) >> 8) & 0x001fu);
+            *dst++ = (uint16_t)out;
+        }
+    }
+    arm_return_with_r0(uc, 0u);
+}
+
+static void hook_draw_bitmap(uc_engine *uc, uint64_t address, uint32_t size, void *user_data) {
+    (void)address; (void)size; (void)user_data;
+    uint16_t *scr = NULL;
+    int32_t sw = 0, sh = 0;
+    if (!read_screen_target(uc, &scr, &sw, &sh)) {
+        return;
+    }
+    uint32_t p_addr = 0, r1 = 0, r2 = 0, r3 = 0, sp = 0;
+    uc_reg_read(uc, UC_ARM_REG_R0, &p_addr);
+    uc_reg_read(uc, UC_ARM_REG_R1, &r1);
+    uc_reg_read(uc, UC_ARM_REG_R2, &r2);
+    uc_reg_read(uc, UC_ARM_REG_R3, &r3);
+    uc_reg_read(uc, UC_ARM_REG_SP, &sp);
+    if (!p_addr || (p_addr & 1u) || !mrp_range_valid(sp, 24)) {
+        return;
+    }
+    const uint32_t *stk = (const uint32_t *)getMrpMemPtr(sp);
+    int32_t x = (int16_t)(r1 & 0xffffu);
+    int32_t y = (int16_t)(r2 & 0xffffu);
+    uint32_t w = r3 & 0xffffu;
+    uint32_t h = stk[0] & 0xffffu;
+    uint32_t rop = stk[1] & 0xffffu;
+    uint16_t trans = (uint16_t)(stk[2] & 0xffffu);
+    int32_t sx = (int16_t)(stk[3] & 0xffffu);
+    int32_t sy = (int16_t)(stk[4] & 0xffffu);
+    int32_t mw = (int16_t)(stk[5] & 0xffffu);
+
+    int32_t min_x = x > 0 ? x : 0;
+    int32_t min_y = y > 0 ? y : 0;
+    int32_t max_x = (x + (int32_t)w) < sw ? (x + (int32_t)w) : sw;
+    int32_t max_y = (y + (int32_t)h) < sh ? (y + (int32_t)h) : sh;
+    if (max_x <= min_x || max_y <= min_y) {
+        arm_return_void(uc);
+        return;
+    }
+
+    int32_t span = max_x - min_x;
+    if (rop > MR_SPRITE_TRANS) {
+        uint32_t bm_rop = rop & MR_SPRITE_MASK;
+        uint32_t bm_mode = (rop >> MR_TILE_SHIFT) & 0x3u;
+        uint32_t bm_flip = (rop >> MR_TILE_SHIFT) & 0x4u;
+        if (bm_rop != MR_BM_COPY && !(bm_rop == MR_BM_TRANSPARENT && bm_mode == 0u && bm_flip == 0u)) {
+            return; /* fallback to ARM for uncommon rotated-transparent sprite flags */
+        }
+        uint32_t src_bytes = w * h * 2u;
+        if (!mrp_range_valid(p_addr, src_bytes)) {
+            return;
+        }
+        const uint16_t *p = (const uint16_t *)getMrpMemPtr(p_addr);
+        if (bm_rop == MR_BM_TRANSPARENT) {
+            for (int32_t dy = min_y; dy < max_y; dy++) {
+                uint16_t *dst = scr + dy * sw + min_x;
+                const uint16_t *src = p + (size_t)(dy - y) * w + (size_t)(min_x - x);
+                for (int32_t dx = 0; dx < span; dx++) {
+                    uint16_t px = src[dx];
+                    if (px != trans) {
+                        dst[dx] = px;
+                    }
+                }
+            }
+            arm_return_void(uc);
+            return;
+        }
+        /* bm_rop == MR_BM_COPY */
+        switch (bm_mode) {
+            case 0u: /* MR_ROTATE_0 */
+                for (int32_t dy = min_y; dy < max_y; dy++) {
+                    uint16_t *dst = scr + dy * sw + min_x;
+                    size_t row = bm_flip ? (h - 1u - (uint32_t)(dy - y)) : (uint32_t)(dy - y);
+                    const uint16_t *src = p + row * w + (size_t)(min_x - x);
+                    memcpy(dst, src, (size_t)span * 2u);
+                }
+                break;
+            case 1u: /* MR_ROTATE_90 */
+                for (int32_t dy = min_y; dy < max_y; dy++) {
+                    uint16_t *dst = scr + dy * sw + min_x;
+                    int32_t srow = bm_flip ? ((int32_t)h - 1 - (min_x - x)) : (min_x - x);
+                    int32_t scol = (int32_t)w - 1 - (dy - y);
+                    int32_t step = bm_flip ? -(int32_t)w : (int32_t)w;
+                    const uint16_t *src = p + srow * (int32_t)w + scol;
+                    for (int32_t dx = 0; dx < span; dx++) {
+                        dst[dx] = *src;
+                        src += step;
+                    }
+                }
+                break;
+            case 2u: /* MR_ROTATE_180 */
+                for (int32_t dy = min_y; dy < max_y; dy++) {
+                    uint16_t *dst = scr + dy * sw + min_x;
+                    size_t row = bm_flip ? (uint32_t)(dy - y) : (h - 1u - (uint32_t)(dy - y));
+                    const uint16_t *src = p + row * w + (w - 1u - (uint32_t)(min_x - x));
+                    for (int32_t dx = 0; dx < span; dx++) {
+                        dst[dx] = *src--;
+                    }
+                }
+                break;
+            case 3u: /* MR_ROTATE_270 */
+                for (int32_t dy = min_y; dy < max_y; dy++) {
+                    uint16_t *dst = scr + dy * sw + min_x;
+                    int32_t srow = bm_flip ? (min_x - x) : ((int32_t)h - 1 - (min_x - x));
+                    int32_t scol = dy - y;
+                    int32_t step = bm_flip ? (int32_t)w : -(int32_t)w;
+                    const uint16_t *src = p + srow * (int32_t)w + scol;
+                    for (int32_t dx = 0; dx < span; dx++) {
+                        dst[dx] = *src;
+                        src += step;
+                    }
+                }
+                break;
+        }
+        arm_return_void(uc);
+        return;
+    }
+
+    if (rop > MR_BM_REVERSE || mw <= 0) {
+        return;
+    }
+    int64_t first_off = ((int64_t)(min_y - y + sy) * (int64_t)mw + (int64_t)(min_x - x + sx)) * 2;
+    int64_t last_off = ((int64_t)(max_y - 1 - y + sy) * (int64_t)mw + (int64_t)(max_x - 1 - x + sx) + 1) * 2;
+    if (first_off < 0 || last_off < first_off || last_off > 0x7fffffff ||
+        !mrp_range_valid(p_addr + (uint32_t)first_off, (uint32_t)(last_off - first_off))) {
+        return;
+    }
+    const uint16_t *p = (const uint16_t *)getMrpMemPtr(p_addr);
+    switch (rop) {
+        case MR_BM_TRANSPARENT:
+            for (int32_t dy = min_y; dy < max_y; dy++) {
+                uint16_t *dst = scr + dy * sw + min_x;
+                const uint16_t *src = p + (size_t)(dy - y + sy) * (size_t)mw + (size_t)(min_x - x + sx);
+                for (int32_t dx = 0; dx < span; dx++) {
+                    uint16_t px = src[dx];
+                    if (px != trans) {
+                        dst[dx] = px;
+                    }
+                }
+            }
+            break;
+        case MR_BM_COPY:
+            for (int32_t dy = min_y; dy < max_y; dy++) {
+                uint16_t *dst = scr + dy * sw + min_x;
+                const uint16_t *src = p + (size_t)(dy - y + sy) * (size_t)mw + (size_t)(min_x - x + sx);
+                memcpy(dst, src, (size_t)span * 2u);
+            }
+            break;
+        case MR_BM_GRAY:
+            for (int32_t dy = min_y; dy < max_y; dy++) {
+                uint16_t *dst = scr + dy * sw + min_x;
+                const uint16_t *src = p + (size_t)(dy - y + sy) * (size_t)mw + (size_t)(min_x - x + sx);
+                for (int32_t dx = 0; dx < span; dx++) {
+                    uint16_t px = src[dx];
+                    if (px != trans) {
+                        uint32_t r = (px & 0xf800u) >> 11;
+                        uint32_t g = (px & 0x07e0u) >> 6;
+                        uint32_t b = (px & 0x001fu);
+                        uint32_t lum = (r * 60u + g * 118u + b * 22u) / 25u;
+                        dst[dx] = mr_make_rgb565(lum, lum, lum);
+                    }
+                }
+            }
+            break;
+        case MR_BM_REVERSE:
+            for (int32_t dy = min_y; dy < max_y; dy++) {
+                uint16_t *dst = scr + dy * sw + min_x;
+                const uint16_t *src = p + (size_t)(dy - y + sy) * (size_t)mw + (size_t)(min_x - x + sx);
+                for (int32_t dx = 0; dx < span; dx++) {
+                    uint16_t px = src[dx];
+                    if (px != trans) {
+                        dst[dx] = (uint16_t)(~px);
+                    }
+                }
+            }
+            break;
+        case MR_BM_OR:
+            for (int32_t dy = min_y; dy < max_y; dy++) {
+                uint16_t *dst = scr + dy * sw + min_x;
+                const uint16_t *src = p + (size_t)(dy - y + sy) * (size_t)mw + (size_t)(min_x - x + sx);
+                for (int32_t dx = 0; dx < span; dx++) dst[dx] |= src[dx];
+            }
+            break;
+        case MR_BM_XOR:
+            for (int32_t dy = min_y; dy < max_y; dy++) {
+                uint16_t *dst = scr + dy * sw + min_x;
+                const uint16_t *src = p + (size_t)(dy - y + sy) * (size_t)mw + (size_t)(min_x - x + sx);
+                for (int32_t dx = 0; dx < span; dx++) dst[dx] ^= src[dx];
+            }
+            break;
+        case MR_BM_NOT:
+            for (int32_t dy = min_y; dy < max_y; dy++) {
+                uint16_t *dst = scr + dy * sw + min_x;
+                const uint16_t *src = p + (size_t)(dy - y + sy) * (size_t)mw + (size_t)(min_x - x + sx);
+                for (int32_t dx = 0; dx < span; dx++) dst[dx] = (uint16_t)(~src[dx]);
+            }
+            break;
+        case MR_BM_MERGENOT:
+            for (int32_t dy = min_y; dy < max_y; dy++) {
+                uint16_t *dst = scr + dy * sw + min_x;
+                const uint16_t *src = p + (size_t)(dy - y + sy) * (size_t)mw + (size_t)(min_x - x + sx);
+                for (int32_t dx = 0; dx < span; dx++) dst[dx] |= (uint16_t)(~src[dx]);
+            }
+            break;
+        case MR_BM_ANDNOT:
+            for (int32_t dy = min_y; dy < max_y; dy++) {
+                uint16_t *dst = scr + dy * sw + min_x;
+                const uint16_t *src = p + (size_t)(dy - y + sy) * (size_t)mw + (size_t)(min_x - x + sx);
+                for (int32_t dx = 0; dx < span; dx++) dst[dx] &= (uint16_t)(~src[dx]);
+            }
+            break;
+        case MR_BM_AND:
+            for (int32_t dy = min_y; dy < max_y; dy++) {
+                uint16_t *dst = scr + dy * sw + min_x;
+                const uint16_t *src = p + (size_t)(dy - y + sy) * (size_t)mw + (size_t)(min_x - x + sx);
+                for (int32_t dx = 0; dx < span; dx++) dst[dx] &= src[dx];
+            }
+            break;
+        default:
+            return;
+    }
+    arm_return_void(uc);
+}
+
+static void hook_draw_bitmap_ex(uc_engine *uc, uint64_t address, uint32_t size, void *user_data) {
+    (void)address; (void)size; (void)user_data;
+    uint32_t src_st_addr = 0, dst_st_addr = 0, r2 = 0, r3 = 0, sp = 0;
+    uc_reg_read(uc, UC_ARM_REG_R0, &src_st_addr);
+    uc_reg_read(uc, UC_ARM_REG_R1, &dst_st_addr);
+    uc_reg_read(uc, UC_ARM_REG_R2, &r2);
+    uc_reg_read(uc, UC_ARM_REG_R3, &r3);
+    uc_reg_read(uc, UC_ARM_REG_SP, &sp);
+    if (!mrp_range_valid(src_st_addr, 12) || !mrp_range_valid(dst_st_addr, 12) || !mrp_range_valid(sp, 8)) {
+        return;
+    }
+    const uint32_t *stk = (const uint32_t *)getMrpMemPtr(sp);
+    uint32_t trans_addr = stk[0];
+    uint16_t trans = (uint16_t)(stk[1] & 0xffffu);
+    if (!mrp_range_valid(trans_addr, 10)) {
+        return;
+    }
+
+    const uint8_t *ss = (const uint8_t *)getMrpMemPtr(src_st_addr);
+    const uint8_t *ds = (const uint8_t *)getMrpMemPtr(dst_st_addr);
+    uint32_t sp_addr = *(const uint32_t *)(ss + 0);
+    uint16_t sw = *(const uint16_t *)(ss + 4);
+    uint16_t sh = *(const uint16_t *)(ss + 6);
+    uint16_t sx = *(const uint16_t *)(ss + 8);
+    uint16_t sy = *(const uint16_t *)(ss + 10);
+
+    uint32_t dp_addr = *(const uint32_t *)(ds + 0);
+    uint16_t dw = *(const uint16_t *)(ds + 4);
+    uint16_t dh = *(const uint16_t *)(ds + 6);
+    uint16_t dx0 = *(const uint16_t *)(ds + 8);
+    uint16_t dy0 = *(const uint16_t *)(ds + 10);
+
+    const int16_t *tr = (const int16_t *)getMrpMemPtr(trans_addr);
+    int32_t A = tr[0], B = tr[1], C = tr[2], D = tr[3];
+    uint16_t rop = (uint16_t)tr[4];
+    int32_t I = A * D - B * C;
+    if (I == 0 || (rop != MR_BM_TRANSPARENT && rop != MR_BM_COPY)) {
+        return;
+    }
+    if (!sp_addr || !dp_addr || (sp_addr & 1u) || (dp_addr & 1u) || sw == 0 || sh == 0 || dw == 0 || dh == 0) {
+        return;
+    }
+    uint32_t w = r2 & 0xffffu;
+    uint32_t h = r3 & 0xffffu;
+    if ((uint32_t)sx + w > sw || (uint32_t)sy + h > sh) {
+        return;
+    }
+    if (!mrp_range_valid(sp_addr, (uint32_t)sw * (uint32_t)sh * 2u) ||
+        !mrp_range_valid(dp_addr, (uint32_t)dw * (uint32_t)dh * 2u)) {
+        return;
+    }
+
+    const uint16_t *src_base = (const uint16_t *)getMrpMemPtr(sp_addr);
+    uint16_t *dst_base = (uint16_t *)getMrpMemPtr(dp_addr);
+    int32_t center_x = (int32_t)dx0 + (int32_t)(w / 2u);
+    int32_t center_y = (int32_t)dy0 + (int32_t)(h / 2u);
+    int32_t abs_c = C < 0 ? -C : C;
+    int32_t abs_d = D < 0 ? -D : D;
+    int32_t max_y = (abs_c * (int32_t)w + abs_d * (int32_t)h) >> 9;
+    int32_t min_y = -max_y;
+    if (max_y > (int32_t)dh - center_y) max_y = (int32_t)dh - center_y;
+    if (min_y < -center_y) min_y = -center_y;
+
+    int32_t wi = ((int32_t)w * I) >> 9;
+    int32_t hi = ((int32_t)h * I) >> 9;
+    for (int32_t dy = min_y; dy < max_y; dy++) {
+        int32_t x1_max = 999, x2_max = 999, x1_min = -999, x2_min = -999;
+        if (D != 0) {
+            int32_t a1 = (wi + B * dy) / D;
+            int32_t a2 = (B * dy - wi) / D;
+            x1_max = a1 > a2 ? a1 : a2;
+            x1_min = a1 < a2 ? a1 : a2;
+        }
+        if (C != 0) {
+            int32_t b1 = (A * dy + hi) / C;
+            int32_t b2 = (A * dy - hi) / C;
+            x2_max = b1 > b2 ? b1 : b2;
+            x2_min = b1 < b2 ? b1 : b2;
+        }
+        int32_t max_x = x1_max < x2_max ? x1_max : x2_max;
+        int32_t min_x = x1_min > x2_min ? x1_min : x2_min;
+        if (max_x > (int32_t)dw - center_x) max_x = (int32_t)dw - center_x;
+        if (min_x < -center_x) min_x = -center_x;
+        if (max_x <= min_x) continue;
+
+        uint16_t *dstp = dst_base + (dy + center_y) * (int32_t)dw + (min_x + center_x);
+        if (rop == MR_BM_TRANSPARENT) {
+            for (int32_t dx = min_x; dx < max_x; dx++) {
+                int32_t oy = ((A * dy - C * dx) << 8) / I + (int32_t)(h / 2u);
+                int32_t ox = ((D * dx - B * dy) << 8) / I + (int32_t)(w / 2u);
+                if (oy >= 0 && oy < (int32_t)h && ox >= 0 && ox < (int32_t)w) {
+                    uint16_t px = src_base[(oy + (int32_t)sy) * (int32_t)sw + (ox + (int32_t)sx)];
+                    if (px != trans) {
+                        *dstp = px;
+                    }
+                }
+                dstp++;
+            }
+        } else {
+            for (int32_t dx = min_x; dx < max_x; dx++) {
+                int32_t oy = ((A * dy - C * dx) << 8) / I + (int32_t)(h / 2u);
+                int32_t ox = ((D * dx - B * dy) << 8) / I + (int32_t)(w / 2u);
+                if (oy >= 0 && oy < (int32_t)h && ox >= 0 && ox < (int32_t)w) {
+                    *dstp = src_base[(oy + (int32_t)sy) * (int32_t)sw + (ox + (int32_t)sx)];
+                }
+                dstp++;
+            }
+        }
+    }
+    arm_return_void(uc);
+}
+
+static void hook_transbitmap_draw(uc_engine *uc, uint64_t address, uint32_t size, void *user_data) {
+    (void)address; (void)size; (void)user_data;
+    uint32_t h_addr = 0, dst_addr = 0, r2 = 0, r3 = 0, sp = 0;
+    uc_reg_read(uc, UC_ARM_REG_R0, &h_addr);
+    uc_reg_read(uc, UC_ARM_REG_R1, &dst_addr);
+    uc_reg_read(uc, UC_ARM_REG_R2, &r2);
+    uc_reg_read(uc, UC_ARM_REG_R3, &r3);
+    uc_reg_read(uc, UC_ARM_REG_SP, &sp);
+    if (!h_addr) {
+        arm_return_with_r0(uc, (uint32_t)MR_FAILED);
+        return;
+    }
+    if (!mrp_range_valid(h_addr, 32) || !mrp_range_valid(sp, 24)) {
+        return;
+    }
+    const uint8_t *tb = (const uint8_t *)getMrpMemPtr(h_addr);
+    uint32_t data_addr = *(const uint32_t *)(tb + 0);
+    int32_t tb_h = *(const int32_t *)(tb + 8);
+    int32_t max_w = *(const int32_t *)(tb + 12);
+    uint16_t trans = *(const uint16_t *)(tb + 16);
+    uint32_t mat_addr = *(const uint32_t *)(tb + 20);
+    int32_t mark_cnt = *(const int32_t *)(tb + 24);
+
+    int32_t dest_max_w = (int32_t)r2;
+    int32_t dest_max_h = (int32_t)r3;
+    const int32_t *stk = (const int32_t *)getMrpMemPtr(sp);
+    int32_t sx = stk[0], sy = stk[1], width = stk[2], height = stk[3], dx = stk[4], dy = stk[5];
+
+    if (dx < 0) { sx += -dx; width += dx; dx = 0; }
+    if (dy < 0) { sy += -dy; height += dy; dy = 0; }
+    if (width > dest_max_w - dx) width = dest_max_w - dx;
+    if (height > dest_max_h - dy) height = dest_max_h - dy;
+    if (width <= 0 || height <= 0) {
+        arm_return_with_r0(uc, 0u);
+        return;
+    }
+    if (!dst_addr || (dst_addr & 1u) || !data_addr || (data_addr & 1u) || !mat_addr || (mat_addr & 1u) ||
+        dest_max_w <= 0 || dest_max_h <= 0 || max_w <= 0 || tb_h <= 0 || mark_cnt < 0 ||
+        sx < 0 || sy < 0 || sy + height > tb_h || sx + width > max_w) {
+        return;
+    }
+    if (!mrp_range_valid(dst_addr, (uint32_t)dest_max_w * (uint32_t)dest_max_h * 2u) ||
+        !mrp_range_valid(data_addr, (uint32_t)max_w * (uint32_t)tb_h * 2u) ||
+        (mark_cnt > 0 && !mrp_range_valid(mat_addr, (uint32_t)tb_h * (uint32_t)mark_cnt * 4u))) {
+        return;
+    }
+
+    const uint16_t *src_line = (const uint16_t *)getMrpMemPtr(data_addr) + (size_t)max_w * (size_t)sy;
+    uint16_t *dst_line = (uint16_t *)getMrpMemPtr(dst_addr) + (size_t)dest_max_w * (size_t)dy + (size_t)dx;
+    const int16_t *mm = (const int16_t *)getMrpMemPtr(mat_addr) + (size_t)sy * 2u * (size_t)mark_cnt;
+    int32_t pos1_e = sx + width;
+
+    for (int32_t i = sy; i < sy + height; i++) {
+        int32_t has_next = 0, next_pixel = 0;
+        for (int32_t j = 0; j < mark_cnt; j++) {
+            int32_t start_px = mm[j * 2];
+            if (start_px < 0) break;
+            int32_t len = mm[j * 2 + 1];
+            if (j == mark_cnt - 1) {
+                has_next = len & 0x4000;
+                len &= 0x3fff;
+                if (has_next) next_pixel = start_px + len;
+            }
+            int32_t pos2_e = start_px + len;
+            if (pos2_e < start_px || pos1_e < sx) continue;
+            if (start_px < sx) start_px = sx;
+            if (pos2_e > pos1_e) pos2_e = pos1_e;
+            int32_t actual = pos2_e - start_px;
+            if (actual > 0) {
+                memcpy(dst_line + (start_px - sx), src_line + start_px, (size_t)actual * 2u);
+            }
+        }
+        if (has_next) {
+            int32_t start_px = next_pixel > sx ? next_pixel : sx;
+            const uint16_t *sp_px = src_line + start_px;
+            uint16_t *dp_px = dst_line + (start_px - sx);
+            for (int32_t k = start_px; k < pos1_e; k++) {
+                uint16_t px = *sp_px++;
+                if (px != trans) *dp_px = px;
+                dp_px++;
+            }
+        }
+        src_line += max_w;
+        dst_line += dest_max_w;
+        mm += (size_t)mark_cnt * 2u;
+    }
+    arm_return_with_r0(uc, 0u);
+}
+
 void retrom_accel_attach(uc_engine *uc, const uint8_t *code_buf, size_t code_len) {
     g_exram_count = 0;
     if (!uc || !code_buf || code_len != CFUNC_EXPECTED_LEN) {
@@ -1033,6 +1608,12 @@ void retrom_accel_attach(uc_engine *uc, const uint8_t *code_buf, size_t code_len
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_menuShow, NULL, VA_MR_MENU_SHOW, VA_MR_MENU_SHOW);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_menuRelease, NULL, VA_MR_MENU_RELEASE, VA_MR_MENU_RELEASE);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_menuRefresh, NULL, VA_MR_MENU_REFRESH, VA_MR_MENU_REFRESH);
+    uc_hook_add(uc, &h, UC_HOOK_CODE, hook_draw_point, NULL, VA_DRAW_POINT, VA_DRAW_POINT);
+    uc_hook_add(uc, &h, UC_HOOK_CODE, hook_draw_rect, NULL, VA_DRAW_RECT, VA_DRAW_RECT);
+    uc_hook_add(uc, &h, UC_HOOK_CODE, hook_draw_bitmap, NULL, VA_DRAW_BITMAP, VA_DRAW_BITMAP);
+    uc_hook_add(uc, &h, UC_HOOK_CODE, hook_draw_bitmap_ex, NULL, VA_DRAW_BITMAP_EX, VA_DRAW_BITMAP_EX);
+    uc_hook_add(uc, &h, UC_HOOK_CODE, hook_eff_set_con, NULL, VA_EFF_SET_CON, VA_EFF_SET_CON);
+    uc_hook_add(uc, &h, UC_HOOK_CODE, hook_transbitmap_draw, NULL, VA_TRANSBITMAP_DRAW, VA_TRANSBITMAP_DRAW);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_memcpy2, NULL, VA_MEMCPY2, VA_MEMCPY2);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_memmove2, NULL, VA_MEMMOVE2, VA_MEMMOVE2);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_memset2, NULL, VA_MEMSET2, VA_MEMSET2);
