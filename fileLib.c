@@ -176,6 +176,18 @@ int32_t my_close(int32_t f) {
     return MR_SUCCESS;
 }
 
+int32_t my_tell(int32_t f) {
+    uIntMap *obj = uIntMap_search(&filef_map, f);
+    if (obj == NULL) {
+        return MR_FAILED;
+    }
+    off_t cur = lseek((int)obj->data, 0, SEEK_CUR);
+    if (cur < 0) {
+        return MR_FAILED;
+    }
+    return (int32_t)cur;
+}
+
 int32_t my_seek(int32_t f, int32_t pos, int method) {
     uIntMap *obj = uIntMap_search(&filef_map, f);
     if (obj == NULL) {

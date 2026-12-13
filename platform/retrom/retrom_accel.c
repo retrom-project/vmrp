@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "../../header/fileLib.h"
 #include "../../header/memory.h"
 #include "../../header/vmrp.h"
 
@@ -870,6 +871,11 @@ static void hook_mr_plat(uc_engine *uc, uint64_t address, uint32_t size, void *u
     }
     if (code == 1020u) {
         arm_return_with_r0(uc, 1001u); /* MR_PLAT_VALUE_BASE + 1: backlight on */
+        return;
+    }
+    if (code == 1231u) {
+        int32_t pos = my_tell((int32_t)param);
+        arm_return_with_r0(uc, pos >= 0 ? (uint32_t)(1000 + pos) : (uint32_t)MR_FAILED);
         return;
     }
     if (code == 1214u || code == 1302u || code == 1328u) {
