@@ -35,6 +35,7 @@
     "cfunction.ext",
     "flaengine.mrp",
     "gb12.uc2",
+    "gb12v2.uc2",
     "gb16.uc2",
     "netpay.mrp",
     "rpg-runtime-release.json",

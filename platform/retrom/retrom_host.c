@@ -10,7 +10,11 @@
 #include "../../header/network.h"
 #include "../../header/vmrp.h"
 
+#include "retrom_accel.h"
+
 static uint32_t g_framebuffer[SCREEN_WIDTH * SCREEN_HEIGHT];
+static int32_t g_screen_w = SCREEN_WIDTH;
+static int32_t g_screen_h = SCREEN_HEIGHT;
 static uint32_t g_frame_seq = 0;
 static int32_t g_exit_requested = 0;
 static char g_fatal_error[256] = {0};
@@ -51,19 +55,43 @@ static inline uint32_t rgb565_to_rgba8888(uint16_t color) {
     return 0xFF000000u | (b << 16) | (g << 8) | r;
 }
 
+void retrom_set_screen_size(int32_t w, int32_t h) {
+    if (w <= 0 || h <= 0 || (int64_t)w * (int64_t)h > SCREEN_WIDTH * SCREEN_HEIGHT) {
+        return;
+    }
+    if (g_screen_w != w || g_screen_h != h) {
+        g_screen_w = w;
+        g_screen_h = h;
+        for (int i = 0; i < w * h; i++) {
+            g_framebuffer[i] = 0xFF000000u;
+        }
+        g_frame_seq++;
+    }
+}
+
+int32_t retrom_get_screen_width(void) {
+    return g_screen_w;
+}
+
+int32_t retrom_get_screen_height(void) {
+    return g_screen_h;
+}
+
 void guiDrawBitmap(uint16_t *bmp, int32_t x, int32_t y, int32_t w, int32_t h) {
     if (!bmp || w <= 0 || h <= 0) {
         return;
     }
+    int32_t sw = g_screen_w;
+    int32_t sh = g_screen_h;
     for (int32_t j = 0; j < h; j++) {
         int32_t yy = y + j;
-        if (yy < 0 || yy >= SCREEN_HEIGHT) {
+        if (yy < 0 || yy >= sh) {
             continue;
         }
-        uint32_t rowOffset = (uint32_t)yy * SCREEN_WIDTH;
+        uint32_t rowOffset = (uint32_t)yy * (uint32_t)sw;
         for (int32_t i = 0; i < w; i++) {
             int32_t xx = x + i;
-            if (xx < 0 || xx >= SCREEN_WIDTH) {
+            if (xx < 0 || xx >= sw) {
                 continue;
             }
             uint32_t idx = rowOffset + (uint32_t)xx;
@@ -174,6 +202,8 @@ EMSCRIPTEN_KEEPALIVE
 int32_t retrom_init(const char *mrp_filename, const char *ext_name) {
     g_exit_requested = 0;
     g_fatal_error[0] = '\0';
+    g_screen_w = SCREEN_WIDTH;
+    g_screen_h = SCREEN_HEIGHT;
     g_frame_seq = 0;
     g_edit_text = NULL;
     for (int i = 0; i < SCREEN_WIDTH * SCREEN_HEIGHT; i++) {
@@ -194,6 +224,8 @@ void retrom_shutdown(void) {
     g_running = false;
     js_retrom_timer_stop();
     g_edit_text = NULL;
+    g_screen_w = SCREEN_WIDTH;
+    g_screen_h = SCREEN_HEIGHT;
     bridge_set_heap_kb(4096u);
     stopVmrp();
 }
@@ -240,12 +272,12 @@ int32_t retrom_set_edit_text(const uint8_t *ucs2be_bytes, int32_t byte_len) {
 
 EMSCRIPTEN_KEEPALIVE
 int32_t retrom_width(void) {
-    return SCREEN_WIDTH;
+    return g_screen_w;
 }
 
 EMSCRIPTEN_KEEPALIVE
 int32_t retrom_height(void) {
-    return SCREEN_HEIGHT;
+    return g_screen_h;
 }
 
 EMSCRIPTEN_KEEPALIVE

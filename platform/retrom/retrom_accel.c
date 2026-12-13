@@ -21,20 +21,22 @@
 #define CFUNC_EXPECTED_LEN   332116u
 #define CFUNC_EXPECTED_CRC32 0xf0b26945u
 
-#define VA_MEMCMP2       0x94e60u
-#define VA_MEMCPY2       0x94e94u
-#define VA_MEMMOVE2      0x94eb4u
-#define VA_MEMSET2       0x94f04u
-#define VA_MR_GETUSER    0xa07a8u
-#define VA_MR_INFLATE    0xa0cf8u
-#define VA_MR_MALLOC     0xa17d0u
+#define VA_MEMCMP2         0x94e60u
+#define VA_MEMCPY2         0x94e94u
+#define VA_MEMMOVE2        0x94eb4u
+#define VA_MEMSET2         0x94f04u
+#define VA_MR_GETSCREEN    0xa0758u
+#define VA_MR_GETUSER      0xa07a8u
+#define VA_MR_INFLATE      0xa0cf8u
+#define VA_MR_MALLOC       0xa17d0u
 #define VA_MR_MENU_CREATE  0xa1b28u
 #define VA_MR_MENU_REFRESH 0xa1b30u
 #define VA_MR_MENU_RELEASE 0xa1b38u
 #define VA_MR_MENU_SETITEM 0xa1b40u
 #define VA_MR_MENU_SHOW    0xa1b48u
-#define VA_MR_PLATEX     0xa1ea0u
-#define VA_MR_UPDCRC     0xa408cu
+#define VA_MR_PLAT         0xa1cd8u
+#define VA_MR_PLATEX       0xa1ea0u
+#define VA_MR_UPDCRC       0xa408cu
 
 /* MTK on-chip internal SRAM (ISRAM/TCM) windows used by Sky-Mobi graphics.ext on MT6225/6228/6235. */
 #define MTK_ISRAM_A_ADDR 0xa000d000u
@@ -51,10 +53,13 @@ static uint8_t g_mtk_isram_b[MTK_ISRAM_SIZE];
 /* RW segment (R9 / SB) offsets inside the verified cfunction.ext binary. */
 #define R9_OFF_CRC_STATE   0x114u
 #define R9_OFF_SCREEN_BUF  0x23cu
+#define R9_OFF_SCREEN_W    0x240u
+#define R9_OFF_SCREEN_H    0x244u
 #define R9_OFF_MR_GZINBUF  0x254u
 #define R9_OFF_MR_GZOUTBUF 0x258u
 #define R9_OFF_LG_GZINPTR  0x25cu
 #define R9_OFF_LG_GZOUTCNT 0x260u
+#define R9_OFF_MR_BITMAP30 (0x34cu + 30u * 16u)
 
 static uint32_t g_crc32_tab[256];
 static bool g_crc32_ready = false;
@@ -747,6 +752,16 @@ static void hook_mr_platEx(uc_engine *uc, uint64_t address, uint32_t size, void 
     (void)address; (void)size; (void)user_data;
     uint32_t code = 0, input = 0, input_len = 0, output_ptr = 0;
     uc_reg_read(uc, UC_ARM_REG_R0, &code);
+    if (code >= 2011u && code <= 2167u) {
+        uint32_t cmd = code / 10u;
+        uint32_t dev = code % 10u;
+        if (dev >= 1u && dev <= 7u &&
+            (cmd == 201u || cmd == 202u || cmd == 203u || cmd == 204u ||
+             cmd == 205u || cmd == 206u || cmd == 207u || cmd == 208u || cmd == 216u)) {
+            arm_return_with_r0(uc, (uint32_t)MR_SUCCESS);
+            return;
+        }
+    }
     if (code != 1001u && code != 1002u && code != 1014u && code != 1015u) {
         return; /* let cfunction.ext handle all other mr_platEx codes */
     }
@@ -764,9 +779,12 @@ static void hook_mr_platEx(uc_engine *uc, uint64_t address, uint32_t size, void 
         if (mrp_range_valid(sp, 4)) {
             output_len_ptr = *(uint32_t *)getMrpMemPtr(sp);
         }
-        if (code == 1014u) {
+        uint32_t alloc_len;
+        if (code == 1001u) {
+            alloc_len = (uint32_t)(SCREEN_WIDTH * SCREEN_HEIGHT * 2);
+        } else {
             int32_t signed_len = (int32_t)input_len;
-            if (signed_len <= 0 || signed_len > 2 * 1024 * 1024) {
+            if (signed_len < 0) {
                 /*
                  * Apps compute exRam_required = target - LG_mem_left; when Mythroad's 4 MiB heap
                  * already exceeds target, signed_len is negative. Return MR_IGNORE so the app
@@ -775,10 +793,15 @@ static void hook_mr_platEx(uc_engine *uc, uint64_t address, uint32_t size, void 
                 arm_return_with_r0(uc, (uint32_t)MR_IGNORE);
                 return;
             }
+            if (signed_len == 0) {
+                alloc_len = (uint32_t)(SCREEN_WIDTH * SCREEN_HEIGHT * 4);
+            } else if (signed_len > 2 * 1024 * 1024) {
+                arm_return_with_r0(uc, (uint32_t)MR_IGNORE);
+                return;
+            } else {
+                alloc_len = (uint32_t)signed_len;
+            }
         }
-        uint32_t alloc_len = (code == 1001u)
-            ? (uint32_t)(SCREEN_WIDTH * SCREEN_HEIGHT * 2)
-            : input_len;
         void *mem = (g_exram_count < EXRAM_MAX_SLOTS) ? my_mallocExt(alloc_len) : NULL;
         if (!mem) {
             arm_return_with_r0(uc, (uint32_t)MR_FAILED);
@@ -805,6 +828,57 @@ static void hook_mr_platEx(uc_engine *uc, uint64_t address, uint32_t size, void 
             break;
         }
     }
+    arm_return_with_r0(uc, (uint32_t)MR_SUCCESS);
+}
+
+static void hook_mr_plat(uc_engine *uc, uint64_t address, uint32_t size, void *user_data) {
+    (void)address; (void)size; (void)user_data;
+    uint32_t code = 0, param = 0;
+    uc_reg_read(uc, UC_ARM_REG_R0, &code);
+    uc_reg_read(uc, UC_ARM_REG_R1, &param);
+    if (code == 101u) {
+        if (param > 3u) {
+            arm_return_with_r0(uc, (uint32_t)MR_IGNORE);
+            return;
+        }
+        int32_t w = (param & 1u) ? SCREEN_HEIGHT : SCREEN_WIDTH;
+        int32_t h = (param & 1u) ? SCREEN_WIDTH : SCREEN_HEIGHT;
+        retrom_set_screen_size(w, h);
+        uint32_t r9 = 0;
+        uc_reg_read(uc, UC_ARM_REG_R9, &r9);
+        if (mrp_range_valid(r9 + R9_OFF_SCREEN_W, 8)) {
+            *(int32_t *)getMrpMemPtr(r9 + R9_OFF_SCREEN_W) = w;
+            *(int32_t *)getMrpMemPtr(r9 + R9_OFF_SCREEN_H) = h;
+        }
+        if (mrp_range_valid(r9 + R9_OFF_MR_BITMAP30, 4)) {
+            uint16_t *bm = (uint16_t *)getMrpMemPtr(r9 + R9_OFF_MR_BITMAP30);
+            bm[0] = (uint16_t)w;
+            bm[1] = (uint16_t)h;
+        }
+        arm_return_with_r0(uc, (uint32_t)MR_SUCCESS);
+        return;
+    }
+    if (code == 1020u) {
+        arm_return_with_r0(uc, 1001u); /* MR_PLAT_VALUE_BASE + 1: backlight on */
+        return;
+    }
+    if (code == 1214u || code == 1302u || code == 1328u) {
+        arm_return_with_r0(uc, (uint32_t)MR_SUCCESS);
+        return;
+    }
+}
+
+static void hook_mr_getScreenInfo(uc_engine *uc, uint64_t address, uint32_t size, void *user_data) {
+    (void)address; (void)size; (void)user_data;
+    uint32_t info = 0;
+    uc_reg_read(uc, UC_ARM_REG_R0, &info);
+    if (!info || !mrp_range_valid(info, 12)) {
+        return;
+    }
+    uint32_t *s = (uint32_t *)getMrpMemPtr(info);
+    s[0] = (uint32_t)retrom_get_screen_width();
+    s[1] = (uint32_t)retrom_get_screen_height();
+    s[2] = 16u;
     arm_return_with_r0(uc, (uint32_t)MR_SUCCESS);
 }
 
@@ -949,7 +1023,9 @@ void retrom_accel_attach(uc_engine *uc, const uint8_t *code_buf, size_t code_len
     uc_hook h;
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_inflate, NULL, VA_MR_INFLATE, VA_MR_INFLATE);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_updcrc, NULL, VA_MR_UPDCRC, VA_MR_UPDCRC);
+    uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_plat, NULL, VA_MR_PLAT, VA_MR_PLAT);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_platEx, NULL, VA_MR_PLATEX, VA_MR_PLATEX);
+    uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_getScreenInfo, NULL, VA_MR_GETSCREEN, VA_MR_GETSCREEN);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_getUserInfo, NULL, VA_MR_GETUSER, VA_MR_GETUSER);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_malloc_screenbuf, NULL, VA_MR_MALLOC, VA_MR_MALLOC);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_menuCreate, NULL, VA_MR_MENU_CREATE, VA_MR_MENU_CREATE);

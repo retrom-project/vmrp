@@ -19,6 +19,7 @@ cp \
   "$root/THIRD_PARTY_NOTICES.md" \
   "$root/wasm/dist/fs/cfunction.ext" \
   "$root/wasm/dist/fs/mythroad/system/gb12.uc2" \
+  "$root/wasm/dist/fs/mythroad/system/gb12v2.uc2" \
   "$root/wasm/dist/fs/mythroad/system/gb16.uc2" \
   "$root/wasm/dist/fs/mythroad/plugins/netpay.mrp" \
   "$root/wasm/dist/fs/mythroad/plugins/flaengine.mrp" \
