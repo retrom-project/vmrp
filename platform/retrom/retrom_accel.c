@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "../../header/memory.h"
 #include "../../header/vmrp.h"
 
 /*
@@ -21,10 +22,17 @@
 #define VA_MEMMOVE2   0x94eb4u
 #define VA_MEMSET2    0x94f04u
 #define VA_MR_INFLATE 0xa0cf8u
+#define VA_MR_MALLOC  0xa17d0u
+#define VA_MR_PLATEX  0xa1ea0u
 #define VA_MR_UPDCRC  0xa408cu
+
+#define EXRAM_MAX_SLOTS 32
+static uint32_t g_exram_addrs[EXRAM_MAX_SLOTS];
+static uint32_t g_exram_count = 0;
 
 /* RW segment (R9 / SB) offsets inside the verified cfunction.ext binary. */
 #define R9_OFF_CRC_STATE   0x114u
+#define R9_OFF_SCREEN_BUF  0x23cu
 #define R9_OFF_MR_GZINBUF  0x254u
 #define R9_OFF_MR_GZOUTBUF 0x258u
 #define R9_OFF_LG_GZINPTR  0x25cu
@@ -717,7 +725,102 @@ static void hook_memcmp2(uc_engine *uc, uint64_t address, uint32_t size, void *u
     arm_return_with_r0(uc, (uint32_t)res);
 }
 
+static void hook_mr_platEx(uc_engine *uc, uint64_t address, uint32_t size, void *user_data) {
+    (void)address; (void)size; (void)user_data;
+    uint32_t code = 0, input = 0, input_len = 0, output_ptr = 0;
+    uc_reg_read(uc, UC_ARM_REG_R0, &code);
+    if (code != 1001u && code != 1002u && code != 1014u && code != 1015u) {
+        return; /* let cfunction.ext handle all other mr_platEx codes */
+    }
+    uc_reg_read(uc, UC_ARM_REG_R1, &input);
+    uc_reg_read(uc, UC_ARM_REG_R2, &input_len);
+    uc_reg_read(uc, UC_ARM_REG_R3, &output_ptr);
+
+    if (code == 1001u || code == 1014u) {
+        /*
+         * 1001: MR_SECOND_BUF (dedicated framebuffer outside Mythroad's 4 MiB heap, matching MTK hardware).
+         * 1014: MR_MALLOC_SCRRAM (extended scratch/graphics RAM outside Mythroad's 4 MiB heap).
+         */
+        uint32_t sp = 0, output_len_ptr = 0;
+        uc_reg_read(uc, UC_ARM_REG_SP, &sp);
+        if (mrp_range_valid(sp, 4)) {
+            output_len_ptr = *(uint32_t *)getMrpMemPtr(sp);
+        }
+        if (code == 1014u) {
+            int32_t signed_len = (int32_t)input_len;
+            if (signed_len <= 0 || signed_len > 2 * 1024 * 1024) {
+                /*
+                 * Apps compute exRam_required = target - LG_mem_left; when Mythroad's 4 MiB heap
+                 * already exceeds target, signed_len is negative. Return MR_IGNORE so the app
+                 * falls back to the ample normal Mythroad heap instead of storing a negative exRam size.
+                 */
+                arm_return_with_r0(uc, (uint32_t)MR_IGNORE);
+                return;
+            }
+        }
+        uint32_t alloc_len = (code == 1001u)
+            ? (uint32_t)(SCREEN_WIDTH * SCREEN_HEIGHT * 2)
+            : input_len;
+        void *mem = (g_exram_count < EXRAM_MAX_SLOTS) ? my_mallocExt(alloc_len) : NULL;
+        if (!mem) {
+            arm_return_with_r0(uc, (uint32_t)MR_FAILED);
+            return;
+        }
+        memset(mem, 0, alloc_len);
+        uint32_t mrp_addr = toMrpMemAddr(mem);
+        g_exram_addrs[g_exram_count++] = mrp_addr;
+        if (mrp_range_valid(output_ptr, 4)) {
+            *(uint32_t *)getMrpMemPtr(output_ptr) = mrp_addr;
+        }
+        if (mrp_range_valid(output_len_ptr, 4)) {
+            *(uint32_t *)getMrpMemPtr(output_len_ptr) = alloc_len;
+        }
+        arm_return_with_r0(uc, (uint32_t)MR_SUCCESS);
+        return;
+    }
+
+    /* code == 1002 / 1015: free dedicated framebuffer or extended RAM */
+    for (uint32_t i = 0; i < g_exram_count; i++) {
+        if (g_exram_addrs[i] == input) {
+            my_freeExt(getMrpMemPtr(input));
+            g_exram_addrs[i] = g_exram_addrs[--g_exram_count];
+            break;
+        }
+    }
+    arm_return_with_r0(uc, (uint32_t)MR_SUCCESS);
+}
+
+static void hook_mr_malloc_screenbuf(uc_engine *uc, uint64_t address, uint32_t size, void *user_data) {
+    (void)address; (void)size; (void)user_data;
+    uint32_t req = 0, r9 = 0;
+    uc_reg_read(uc, UC_ARM_REG_R0, &req);
+    if (req != (uint32_t)(SCREEN_WIDTH * SCREEN_HEIGHT * 2)) {
+        return; /* normal Mythroad heap allocation */
+    }
+    uc_reg_read(uc, UC_ARM_REG_R9, &r9);
+    if (!mrp_range_valid(r9 + R9_OFF_SCREEN_BUF, 4)) {
+        return;
+    }
+    if (*(uint32_t *)getMrpMemPtr(r9 + R9_OFF_SCREEN_BUF) != 0) {
+        return; /* mr_screenBuf already allocated; let normal heap handle app allocations */
+    }
+    /*
+     * Allocate Mythroad's primary mr_screenBuf outside [LG_mem_base, LG_mem_end),
+     * matching MTK hardware LCD framebuffer / MR_SECOND_BUF semantics so apps that
+     * borrow mr_screenBuf and pass it to mr_free() never corrupt the Mythroad heap.
+     */
+    void *mem = (g_exram_count < EXRAM_MAX_SLOTS) ? my_mallocExt(req) : NULL;
+    if (!mem) {
+        return;
+    }
+    memset(mem, 0, req);
+    uint32_t mrp_addr = toMrpMemAddr(mem);
+    g_exram_addrs[g_exram_count++] = mrp_addr;
+    arm_return_with_r0(uc, mrp_addr);
+}
+
 void retrom_accel_attach(uc_engine *uc, const uint8_t *code_buf, size_t code_len) {
+    g_exram_count = 0;
     if (!uc || !code_buf || code_len != CFUNC_EXPECTED_LEN) {
         return;
     }
@@ -728,6 +831,8 @@ void retrom_accel_attach(uc_engine *uc, const uint8_t *code_buf, size_t code_len
     uc_hook h;
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_inflate, NULL, VA_MR_INFLATE, VA_MR_INFLATE);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_updcrc, NULL, VA_MR_UPDCRC, VA_MR_UPDCRC);
+    uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_platEx, NULL, VA_MR_PLATEX, VA_MR_PLATEX);
+    uc_hook_add(uc, &h, UC_HOOK_CODE, hook_mr_malloc_screenbuf, NULL, VA_MR_MALLOC, VA_MR_MALLOC);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_memcpy2, NULL, VA_MEMCPY2, VA_MEMCPY2);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_memmove2, NULL, VA_MEMMOVE2, VA_MEMMOVE2);
     uc_hook_add(uc, &h, UC_HOOK_CODE, hook_memset2, NULL, VA_MEMSET2, VA_MEMSET2);

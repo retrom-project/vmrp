@@ -19,7 +19,11 @@
 #define STACK_SIZE 1024 * 1024 * 1                // 栈大小
 
 #define MEMORY_MANAGER_ADDRESS (STACK_ADDRESS + STACK_SIZE)  // 由malloc和free管理的模拟器内存
+#ifdef RETROM_WEB_HOST
+#define MEMORY_MANAGER_SIZE (1024 * 1024 * 8)
+#else
 #define MEMORY_MANAGER_SIZE 1024 * 1024 * 6
+#endif
 
 #define START_ADDRESS CODE_ADDRESS
 #define END_ADDRESS (MEMORY_MANAGER_ADDRESS + MEMORY_MANAGER_SIZE)

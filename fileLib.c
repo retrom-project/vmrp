@@ -2,14 +2,125 @@
 #include "./header/utils.h"
 
 #include <string.h>
+#include <strings.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <malloc.h>
+#include <stdbool.h>
 #include <sys/stat.h>
 #ifndef RETROM_WEB_HOST
 #include <zlib.h>
 #endif
 #include <unistd.h>
+
+#ifdef RETROM_WEB_HOST
+/*
+ * MTK / Spreadtrum Mythroad targets use case-insensitive FAT filesystems with '\' or '/' separators.
+ * Emscripten MEMFS is case-sensitive POSIX, so resolve existing paths case-insensitively when an
+ * exact lookup misses (fast O(1) access() check first).
+ */
+static const char *resolve_mrp_path(const char *raw, char *out, size_t out_cap) {
+    if (!raw || !raw[0] || out_cap < 4) {
+        return raw;
+    }
+    char norm[512];
+    size_t nlen = 0;
+    for (size_t i = 0; raw[i] != '\0' && nlen + 1 < sizeof(norm); i++) {
+        char c = (raw[i] == '\\') ? '/' : raw[i];
+        if (c == '/' && nlen > 0 && norm[nlen - 1] == '/') {
+            continue;
+        }
+        norm[nlen++] = c;
+    }
+    norm[nlen] = '\0';
+    if (access(norm, F_OK) == 0) {
+        snprintf(out, out_cap, "%s", norm);
+        return out;
+    }
+
+    size_t out_len = 0;
+    size_t pos = 0;
+    if (norm[0] == '/') {
+        out[out_len++] = '/';
+        out[out_len] = '\0';
+        pos = 1;
+    } else {
+        out[0] = '\0';
+    }
+
+    while (pos < nlen) {
+        size_t start = pos;
+        while (pos < nlen && norm[pos] != '/') {
+            pos++;
+        }
+        size_t comp_len = pos - start;
+        if (pos < nlen && norm[pos] == '/') {
+            pos++;
+        }
+        if (comp_len == 0) {
+            continue;
+        }
+        char comp[256];
+        if (comp_len >= sizeof(comp)) {
+            snprintf(out, out_cap, "%s", norm);
+            return out;
+        }
+        memcpy(comp, norm + start, comp_len);
+        comp[comp_len] = '\0';
+
+        char candidate[512];
+        int cw;
+        if (out_len == 0) {
+            cw = snprintf(candidate, sizeof(candidate), "%s", comp);
+        } else if (out[out_len - 1] == '/') {
+            cw = snprintf(candidate, sizeof(candidate), "%s%s", out, comp);
+        } else {
+            cw = snprintf(candidate, sizeof(candidate), "%s/%s", out, comp);
+        }
+        if (cw < 0 || (size_t)cw >= sizeof(candidate) || (size_t)cw >= out_cap) {
+            snprintf(out, out_cap, "%s", norm);
+            return out;
+        }
+
+        if (access(candidate, F_OK) == 0) {
+            memcpy(out, candidate, (size_t)cw + 1);
+            out_len = (size_t)cw;
+            continue;
+        }
+
+        const char *dir_to_scan = (out_len == 0) ? "." : out;
+        DIR *d = opendir(dir_to_scan);
+        bool matched = false;
+        if (d) {
+            struct dirent *ent;
+            while ((ent = readdir(d)) != NULL) {
+                if (strcasecmp(ent->d_name, comp) == 0) {
+                    int mw;
+                    if (out_len == 0) {
+                        mw = snprintf(candidate, sizeof(candidate), "%s", ent->d_name);
+                    } else if (out[out_len - 1] == '/') {
+                        mw = snprintf(candidate, sizeof(candidate), "%s%s", out, ent->d_name);
+                    } else {
+                        mw = snprintf(candidate, sizeof(candidate), "%s/%s", out, ent->d_name);
+                    }
+                    if (mw >= 0 && (size_t)mw < sizeof(candidate) && (size_t)mw < out_cap) {
+                        memcpy(out, candidate, (size_t)mw + 1);
+                        out_len = (size_t)mw;
+                        matched = true;
+                    }
+                    break;
+                }
+            }
+            closedir(d);
+        }
+        if (!matched) {
+            memcpy(out, candidate, (size_t)cw + 1);
+            out_len = (size_t)cw;
+        }
+    }
+    return out;
+}
+#endif
 
 // mrc_open需要返回0表示失败
 static struct rb_root filef_map = RB_ROOT;
@@ -32,6 +143,10 @@ int32_t my_open(const char *filename, uint32_t mode) {
     new_mode |= O_RAW;
 #endif
 
+#ifdef RETROM_WEB_HOST
+    char resolved[512];
+    filename = resolve_mrp_path(filename, resolved, sizeof(resolved));
+#endif
     f = open((char *)filename, new_mode, S_IRWXU | S_IRWXG | S_IRWXO);
     if (f == -1) {
         return 0;
@@ -98,6 +213,12 @@ int32_t my_write(int32_t f, void *p, uint32_t l) {
 }
 
 int32_t my_rename(const char *oldname, const char *newname) {
+#ifdef RETROM_WEB_HOST
+    char old_resolved[512];
+    char new_resolved[512];
+    oldname = resolve_mrp_path(oldname, old_resolved, sizeof(old_resolved));
+    newname = resolve_mrp_path(newname, new_resolved, sizeof(new_resolved));
+#endif
     int ret = rename(oldname, newname);
     if (ret != 0) {
         return MR_FAILED;
@@ -106,6 +227,10 @@ int32_t my_rename(const char *oldname, const char *newname) {
 }
 
 int32_t my_remove(const char *filename) {
+#ifdef RETROM_WEB_HOST
+    char resolved[512];
+    filename = resolve_mrp_path(filename, resolved, sizeof(resolved));
+#endif
     int ret = remove(filename);
     if (ret != 0) {
         return MR_FAILED;
@@ -114,6 +239,10 @@ int32_t my_remove(const char *filename) {
 }
 
 int32_t my_getLen(const char *filename) {
+#ifdef RETROM_WEB_HOST
+    char resolved[512];
+    filename = resolve_mrp_path(filename, resolved, sizeof(resolved));
+#endif
     struct stat s1;
     int ret = stat(filename, &s1);
     if (ret != 0)
@@ -122,6 +251,10 @@ int32_t my_getLen(const char *filename) {
 }
 
 int32_t my_mkDir(const char *name) {
+#ifdef RETROM_WEB_HOST
+    char resolved[512];
+    name = resolve_mrp_path(name, resolved, sizeof(resolved));
+#endif
     int ret;
     if (access(name, F_OK) == 0) {  //检测是否已存在
         goto ok;
@@ -139,6 +272,10 @@ ok:
 }
 
 int32_t my_rmDir(const char *name) {
+#ifdef RETROM_WEB_HOST
+    char resolved[512];
+    name = resolve_mrp_path(name, resolved, sizeof(resolved));
+#endif
     int ret = rmdir(name);
     if (ret != 0) {
         return MR_FAILED;
@@ -147,6 +284,10 @@ int32_t my_rmDir(const char *name) {
 }
 
 int32_t my_info(const char *filename) {
+#ifdef RETROM_WEB_HOST
+    char resolved[512];
+    filename = resolve_mrp_path(filename, resolved, sizeof(resolved));
+#endif
     struct stat s1;
     int ret = stat(filename, &s1);
 
@@ -162,6 +303,10 @@ int32_t my_info(const char *filename) {
 }
 
 int32_t my_opendir(const char *name) {
+#ifdef RETROM_WEB_HOST
+    char resolved[512];
+    name = resolve_mrp_path(name, resolved, sizeof(resolved));
+#endif
     DIR *pDir = opendir(name);
     if (pDir != NULL) {
         dirf_count++;
